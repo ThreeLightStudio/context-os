@@ -105,9 +105,10 @@ describe("Streamable HTTP MCP integration", () => {
 
     const listed = await client.listTools();
     expect(listed.tools.map((tool) => tool.name)).toEqual([
+      "get_page_notes",
       "search_context",
-      "get_context",
       "get_recent_contexts",
+      "get_context",
       "get_active_context",
       "get_active_work",
       "get_recent_context",

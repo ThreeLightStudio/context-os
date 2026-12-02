@@ -1,7 +1,10 @@
 import { authenticate, hasScope, type AuthenticatedToken, type TokenScope } from "./auth";
-import { MAX_JSON_BYTES, ValidationError, parseCreateRecord } from "./record";
+import type { AccessEnv } from "./access";
+import { ConnectError, describeConnect, exchangeConnectCode, revokeCurrentToken, startConnect } from "./connect";
+import { normalizeUrl } from "./normalizeUrl";
+import { MAX_JSON_BYTES, ValidationError, parseCreateRecord, type CaptureData } from "./record";
 
-export interface Env {
+export interface Env extends AccessEnv {
   DB: D1Database;
   ALLOWED_ORIGINS?: string;
   RATE_LIMIT_POST?: RateLimit;
@@ -76,6 +79,27 @@ function decodeCursor(value: string | null): [string, string] | undefined {
   catch { return undefined; }
 }
 
+/**
+ * `normalizedUrl` is derived by the server, so a record stored before the field
+ * existed must still be recognized as the same record when a client retries it.
+ */
+function identityJson(data: CaptureData): string {
+  const browser = data.context?.browser;
+  if (browser?.normalizedUrl === undefined) return JSON.stringify(data);
+  const { normalizedUrl: _derived, ...rest } = browser;
+  return JSON.stringify({ ...data, context: { ...data.context, browser: rest } });
+}
+
+function sameRecordData(stored: string, incoming: CaptureData): boolean {
+  try {
+    return identityJson(JSON.parse(stored) as CaptureData) === identityJson(incoming);
+  } catch {
+    return false;
+  }
+}
+
+const BROWSER_URL_MATCH = "(json_extract(data, '$.context.browser.normalizedUrl') = ? OR json_extract(data, '$.context.browser.url') = ? OR json_extract(data, '$.context.browser.url') = ?)";
+
 function rateLimitBinding(method: string, env: Env): RateLimit | undefined {
   if (method === "POST") return env.RATE_LIMIT_POST;
   if (method === "GET") return env.RATE_LIMIT_GET;
@@ -107,7 +131,7 @@ async function createRecord(request: Request, env: Env): Promise<Response> {
   if ((insert.meta.changes ?? 0) === 1) return json({ record: { id: record.id, recordedAt: record.recordedAt, receivedAt, schemaVersion: record.schemaVersion, data: record.data }, idempotent: false }, request, env, { status: 201 });
   const existing = await env.DB.prepare("SELECT id, recorded_at, received_at, schema_version, data FROM records WHERE id = ?").bind(record.id).first<StoredRecord>();
   if (!existing) return error(500, "record insert could not be confirmed", request, env);
-  if (existing.recorded_at !== record.recordedAt || existing.schema_version !== record.schemaVersion || existing.data !== data) return error(409, "id is already used by a different record", request, env);
+  if (existing.recorded_at !== record.recordedAt || existing.schema_version !== record.schemaVersion || !sameRecordData(existing.data, record.data)) return error(409, "id is already used by a different record", request, env);
   return json({ record: toApiRecord(existing), idempotent: true }, request, env, { status: 200 });
 }
 
@@ -120,10 +144,14 @@ async function listRecords(url: URL, env: Env, request: Request): Promise<Respon
   }
   const cursor = decodeCursor(url.searchParams.get("cursor"));
   if (url.searchParams.has("cursor") && !cursor) return error(400, "cursor is invalid", request, env);
+  // Match the normalized page identity, and also the raw URL so records stored
+  // before normalizedUrl existed are still found (exactly as sent, or when
+  // their stored URL already equals the normalized form).
+  const normalizedBrowserUrl = browserUrl ? normalizeUrl(browserUrl) : undefined;
   const query = browserUrl
     ? cursor
-      ? env.DB.prepare("SELECT id, recorded_at, received_at, schema_version, data FROM records WHERE json_extract(data, '$.context.browser.url') = ? AND (recorded_at < ? OR (recorded_at = ? AND id < ?)) ORDER BY recorded_at DESC, id DESC LIMIT ?").bind(browserUrl, cursor[0], cursor[0], cursor[1], requestedLimit + 1)
-      : env.DB.prepare("SELECT id, recorded_at, received_at, schema_version, data FROM records WHERE json_extract(data, '$.context.browser.url') = ? ORDER BY recorded_at DESC, id DESC LIMIT ?").bind(browserUrl, requestedLimit + 1)
+      ? env.DB.prepare(`SELECT id, recorded_at, received_at, schema_version, data FROM records WHERE ${BROWSER_URL_MATCH} AND (recorded_at < ? OR (recorded_at = ? AND id < ?)) ORDER BY recorded_at DESC, id DESC LIMIT ?`).bind(normalizedBrowserUrl, browserUrl, normalizedBrowserUrl, cursor[0], cursor[0], cursor[1], requestedLimit + 1)
+      : env.DB.prepare(`SELECT id, recorded_at, received_at, schema_version, data FROM records WHERE ${BROWSER_URL_MATCH} ORDER BY recorded_at DESC, id DESC LIMIT ?`).bind(normalizedBrowserUrl, browserUrl, normalizedBrowserUrl, requestedLimit + 1)
     : cursor
       ? env.DB.prepare("SELECT id, recorded_at, received_at, schema_version, data FROM records WHERE recorded_at < ? OR (recorded_at = ? AND id < ?) ORDER BY recorded_at DESC, id DESC LIMIT ?").bind(cursor[0], cursor[0], cursor[1], requestedLimit + 1)
       : env.DB.prepare("SELECT id, recorded_at, received_at, schema_version, data FROM records ORDER BY recorded_at DESC, id DESC LIMIT ?").bind(requestedLimit + 1);
@@ -156,8 +184,11 @@ export default {
     const url = new URL(request.url);
     const isCollection = url.pathname === "/v1/records";
     const recordId = url.pathname.match(/^\/v1\/records\/([^/]+)$/)?.[1];
+    const isConnectInfo = url.pathname === "/v1/connect";
+    const isConnectToken = url.pathname === "/v1/connect/token";
+    const isCurrentToken = url.pathname === "/v1/tokens/current";
     try {
-      if ((isCollection || recordId !== undefined) && request.method === "OPTIONS") {
+      if ((isCollection || recordId !== undefined || isConnectInfo || isConnectToken || isCurrentToken) && request.method === "OPTIONS") {
         if (!isOriginAllowed(request, env)) return error(403, "origin is not allowed", request, env);
         return new Response(null, {
           status: 204,
@@ -185,6 +216,30 @@ export default {
         await requireScope(request, env, "delete");
         return await deleteRecord(recordId, env, request);
       }
+      // Sign-in to connect. Every branch answers "not found" while Access is not
+      // configured, exactly like a path that does not exist.
+      if (isConnectInfo && request.method === "GET") {
+        await enforceRateLimit(request, "GET", env);
+        const info = describeConnect(env);
+        if (info) return json(info, request, env);
+      }
+      if (url.pathname === "/connect" && request.method === "GET") {
+        await enforceRateLimit(request, "GET", env);
+        const response = await startConnect(request, url, env);
+        if (response) return response;
+      }
+      if (isConnectToken && request.method === "POST") {
+        await enforceRateLimit(request, "POST", env);
+        const issued = await exchangeConnectCode(await readJson(request), env);
+        if (issued) return json(issued, request, env, { status: 201 });
+      }
+      if (isCurrentToken && request.method === "DELETE") {
+        await enforceRateLimit(request, "DELETE", env);
+        const outcome = await revokeCurrentToken(request, env);
+        if (outcome === "unauthenticated") throw new AuthError(401, "authentication required");
+        if (outcome === "not_allowed") return error(403, "only a token issued by sign-in can revoke itself", request, env);
+        return new Response(null, { status: 204, headers: responseHeaders(request, env) });
+      }
       return error(404, "not found", request, env);
     } catch (cause) {
       if (cause instanceof AuthError) {
@@ -193,6 +248,7 @@ export default {
       }
       if (cause instanceof RateLimitError) return error(429, "rate limit exceeded", request, env, { "retry-after": "60" });
       if (cause instanceof ValidationError) return error(400, cause.message, request, env);
+      if (cause instanceof ConnectError) return error(400, cause.message, request, env);
       console.error(cause);
       return error(500, "internal server error", request, env);
     }

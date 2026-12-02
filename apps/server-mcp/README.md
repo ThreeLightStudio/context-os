@@ -35,12 +35,43 @@ pnpm --filter server-mcp build
 pnpm --filter server-mcp start
 ```
 
-The default `CONTEXT_MCP_MODE=read` registers the canonical read tools:
-`search_context`, `get_context`, `get_recent_contexts`, and
-`get_active_context`. Set `CONTEXT_MCP_MODE=read-write` to add
-`create_context` and `update_context`. The previous names remain available as
-deprecated compatibility aliases. `update_context` appends a new revision and
-never modifies an existing Context record.
+## Tools
+
+Context OS memos are attached to the page or video the user was looking at.
+Every record returned by a tool carries a `page` object:
+
+| Field | Meaning |
+| --- | --- |
+| `url` | Address as it was when the memo was written |
+| `normalizedUrl` | One identity for every address of the same page (tracking parameters, fragments, YouTube timestamp/short-link variants removed) |
+| `title` | Page title |
+| `selectedText` | Text that was selected on the page |
+| `mediaTimeSeconds`, `mediaTime` | Video playback position (`754`, `"12:34"`) |
+
+The default `CONTEXT_MCP_MODE=read` registers these read tools, in this order:
+
+| Tool | Use |
+| --- | --- |
+| `get_page_notes` | **Start here.** All memos of one page, oldest first. Pass `url` (any form of the address; resolved by `server-context`'s indexed `GET /v1/records?url=` lookup, no full scan) or `title` (case-insensitive substring; scans the history and may return several pages). `limit` defaults to 200 and keeps the most recent memos. |
+| `search_context` | Text search over memo content, page title, page URL, selected text, and — for older records — type, Work name, and source client. |
+| `get_recent_contexts` | Most recent memos, newest first, optionally `since` a duration (`2h`) or timestamp. |
+| `get_context` | One record by ID. |
+| `get_active_context` | Legacy. The active Work and resume note from older Work-based records. |
+
+Set `CONTEXT_MCP_MODE=read-write` to add `create_context` and
+`update_context`. `update_context` appends a new revision and never modifies
+an existing Context record.
+
+Work grouping predates page-attached memos. Records that carry a
+`<!-- context-os:event:v1 … -->` header are still parsed (the header is removed
+from `content` and its type and Work are reported), and the deprecated aliases
+`get_active_work`, `get_recent_context`, `get_work_context`, and
+`append_context` remain registered for existing clients.
+
+`get_page_notes` by URL relies on `server-context` normalizing the URL. Records
+stored before the server derived `normalizedUrl` are returned only when their
+stored address equals the requested URL or its normalized form, until they are
+backfilled.
 
 The Streamable HTTP path is `/mcp` both locally and behind the external-entry
 point contract. `server-mcp` continues to call `server-context` over its HTTP
@@ -59,7 +90,7 @@ pnpm verify
 ```
 
 The stdio integration test starts a mock Context API, connects with an MCP
-client, checks the tool list, performs read/write calls, and verifies that
+client, checks the tool list, reads page memos by URL and title, performs read/write calls, and verifies that
 stdout contains only MCP JSON-RPC traffic.
 
 ## Client configuration

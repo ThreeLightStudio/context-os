@@ -19,8 +19,8 @@ describe('i18n', () => {
   })
 
   it('interpolates dynamic values in each locale', () => {
-    expect(createI18n('ko').t('summary.recordCount', { count: 3 })).toBe('Context 기록 3개')
-    expect(createI18n('en').t('summary.recordCount', { count: 3 })).toBe('3 Context record(s)')
+    expect(createI18n('ko').t('summary.recordCount', { count: 3 })).toBe('메모 3개')
+    expect(createI18n('en').t('summary.recordCount', { count: 3 })).toBe('3 memo(s)')
     expect(createI18n('en').t('capture.queued', { error: 'offline' })).toContain('offline')
   })
 

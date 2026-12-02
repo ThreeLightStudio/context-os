@@ -1,22 +1,27 @@
-import { ArrowLeft, CalendarDays, Check, Cloud, Copy, Link2, Monitor, RefreshCw, Search, Send, Settings, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowLeft, CalendarDays, Check, Cloud, CloudOff, Copy, Link2, LogIn, Play, RefreshCw, Search, Send, Settings, Sparkles, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { getActiveTab, subscribeToActiveTab } from './chromeApi'
+import { getActiveTab, readPageContext, subscribeToActiveTab } from './chromeApi'
 import { getBrowserTimeZone, getLocalDate, normalizeBrainEndpointUrl, runDailySummary } from './brainCapture'
 import type { DailySummaryResult } from './brainCapture'
 import { DEFAULT_BRAIN_SERVER_URL } from './config'
-import { checkContextServerConnection, createUrlMemoryCapture, deleteRemoteCapture, listRemoteCaptures, normalizeEndpointUrl, postCapture } from './contextCapture'
+import { connectionLabel, connectWithConnectionString, connectWithLogin, disconnectContextServer } from './connection'
+import { looksLikeConnectionString, parseServerAddress } from './connectionString'
+import { createMemoCapture, deleteRemoteCapture, listRemoteCaptures } from './contextCapture'
 import type { RemoteCapture } from './contextCapture'
 import { filterLinkedThoughtsForUrl, LinkedThoughtsLoader } from './linkedThoughts'
 import { createI18n, resolveLocale } from './i18n'
+import { normalizeUrl } from './normalizeUrl'
+import { formatMediaTime, isNoteForUrl, localPageNotes, mergePageNotes, noteOpenUrl, pageNotesForUrl } from './pageNotes'
+import type { PageNote } from './pageNotes'
 import type { LocalePreference } from './i18n'
-import { loadLocalePreference, loadStoredSettings, saveAppData, saveLocalePreference, saveStoredSettings, subscribeToLocalePreferenceChanges, subscribeToStoredSettingsChanges } from './storage'
+import { flushOutbox } from './outboxSync'
+import { closeSidePanelOnToggle } from './sidePanelToggle'
+import { loadLocalePreference, loadStoredSettings, saveLocalePreference, subscribeToLocalePreferenceChanges, subscribeToStoredSettingsChanges, updateAppData, updateStoredSettings } from './storage'
 import { copyTextToClipboard, filterThoughtsForCopy, formatThoughtsForClipboard, getThoughtCopyRange } from './thoughtExport'
-import type { AppData, CaptureOutboxItem, ChromeSurface, DeploymentMode, SavedTab, UrlMemory } from './types'
+import type { ActiveTab, AppData, CaptureOutboxItem, ChromeSurface, PageMemo } from './types'
 import type { ThoughtCopyRange } from './thoughtExport'
-import { createId, nowIso } from './utils'
 
-type Screen = 'capture' | 'settings' | 'setup' | 'thoughts' | 'summary'
-type ThoughtLinkResult = 'opened' | 'missing' | 'invalid' | 'failed'
+type Screen = 'capture' | 'settings' | 'thoughts' | 'summary'
 type StorageLoadState = 'loading' | 'ready' | 'error'
 
 export function canCaptureOnUrl(url: string | undefined) {
@@ -36,13 +41,11 @@ export function App({ surface }: { surface: ChromeSurface }) {
   const [data, setData] = useState<AppData | null>(null)
   const [storageLoadState, setStorageLoadState] = useState<StorageLoadState>('loading')
   const [storageError, setStorageError] = useState('')
-  const [activeTab, setActiveTab] = useState<SavedTab | null>(null)
+  const [activeTab, setActiveTab] = useState<ActiveTab | null>(null)
   const [note, setNote] = useState('')
   const [screen, setScreen] = useState<Screen>('capture')
-  const [deploymentMode, setDeploymentMode] = useState<DeploymentMode>('local')
-  const [endpoint, setEndpoint] = useState('')
   const [apiToken, setApiToken] = useState('')
-  const [tokenInput, setTokenInput] = useState('')
+  const [connectionInput, setConnectionInput] = useState('')
   const [brainEndpoint, setBrainEndpoint] = useState('')
   const [brainApiToken, setBrainApiToken] = useState('')
   const [brainTokenInput, setBrainTokenInput] = useState('')
@@ -64,6 +67,7 @@ export function App({ surface }: { surface: ChromeSurface }) {
   const [settingsChangedElsewhere, setSettingsChangedElsewhere] = useState(false)
   const activeTabUrlRef = useRef<string | undefined>(undefined)
   const noteRef = useRef('')
+  const savingRef = useRef(false)
   const screenRef = useRef<Screen>('capture')
   const tRef = useRef(t)
   const settingsDirtyRef = useRef(false)
@@ -112,17 +116,15 @@ export function App({ surface }: { surface: ChromeSurface }) {
     try {
       const stored = await loadStoredSettings()
       setData(stored.data)
+      // The connection is applied as soon as it is pasted, so it is never a pending form value.
+      setApiToken(stored.apiToken)
       const preserveSettingsForm = screenRef.current === 'settings' && settingsDirtyRef.current && !options.replaceSettingsForm
       if (preserveSettingsForm) {
         setSettingsChangedElsewhere(true)
       } else {
-        setDeploymentMode(stored.data.sync.mode)
-        setEndpoint(stored.data.sync.endpointUrl)
-        setApiToken(stored.apiToken)
         setBrainEndpoint(stored.data.sync.brainEndpointUrl)
         setBrainApiToken(stored.brainApiToken)
         setSettingsChangedElsewhere(false)
-        if (options.initial) setScreen(stored.data.sync.setupComplete ? 'capture' : 'setup')
       }
       setStorageLoadState('ready')
     } catch {
@@ -142,10 +144,13 @@ export function App({ surface }: { surface: ChromeSurface }) {
     }
   }, [refreshStoredSettings])
 
-  const persist = useCallback(async (next: AppData) => {
-    await saveAppData(next)
+  const update = useCallback(async (mutate: (current: AppData) => AppData) => {
+    const next = await updateAppData(mutate)
     setData(next)
+    return next
   }, [])
+
+  useEffect(() => surface === 'sidepanel' ? closeSidePanelOnToggle() : undefined, [surface])
 
   const linkedEndpointUrl = data?.sync.endpointUrl ?? ''
 
@@ -159,14 +164,52 @@ export function App({ surface }: { surface: ChromeSurface }) {
       : { ok: false as const }
   }, [apiToken, linkedEndpointUrl])
 
+  const loadLinkedThoughtsForTab = useCallback((url: string) => {
+    // Cache by page identity, but ask the server with the address as it is so
+    // an older Worker that only matches exact strings still finds its records.
+    linkedThoughtsLoader.load(normalizeUrl(url), (_key, signal) => loadLinkedThoughts(url, signal), setLinkedThoughts)
+  }, [linkedThoughtsLoader, loadLinkedThoughts])
+
   const refreshLinkedThoughtsForUrl = useCallback((url: string | undefined) => {
     if (!url) return
-    if (activeTab?.url === url) {
-      linkedThoughtsLoader.refresh(url, loadLinkedThoughts, setLinkedThoughts)
+    linkedThoughtsLoader.invalidate(normalizeUrl(url))
+    const currentUrl = activeTabUrlRef.current
+    if (currentUrl && normalizeUrl(currentUrl) === normalizeUrl(url)) loadLinkedThoughtsForTab(currentUrl)
+  }, [linkedThoughtsLoader, loadLinkedThoughtsForTab])
+
+  const syncPending = useCallback(async (reason: 'save' | 'manual' | 'background') => {
+    let result
+    try {
+      result = await flushOutbox({ force: true })
+    } catch {
+      if (reason !== 'background') setStatus(t('capture.pendingStateSaveError'))
       return
     }
-    linkedThoughtsLoader.invalidate(url)
-  }, [activeTab?.url, linkedThoughtsLoader, loadLinkedThoughts])
+    try {
+      setData((await loadStoredSettings()).data)
+    } catch {
+      // The storage listener refreshes the view once storage is readable again.
+    }
+    if (result.status === 'flushed' && result.sentCaptureIds.length > 0) {
+      linkedThoughtsLoader.reset()
+      const currentUrl = activeTabUrlRef.current
+      if (currentUrl) loadLinkedThoughtsForTab(currentUrl)
+    }
+    if (reason === 'background') return
+    if (result.status === 'not-configured') setStatus(t('capture.savedLocally'))
+    else if (result.status === 'flushed' && result.lastError) setStatus(t('capture.queued', { error: result.lastError }))
+    else if (result.status === 'flushed' && result.pending === 0) setStatus(reason === 'manual' ? t('settings.retryAll') : t('capture.remoteSaved'))
+    else setStatus(t('capture.savedPending'))
+  }, [linkedThoughtsLoader, loadLinkedThoughtsForTab, t])
+
+  useEffect(() => {
+    if (storageLoadState !== 'ready') return
+    // Catch up when a surface opens and whenever the network comes back.
+    void syncPending('background')
+    const onOnline = () => { void syncPending('background') }
+    window.addEventListener('online', onOnline)
+    return () => window.removeEventListener('online', onOnline)
+  }, [storageLoadState, syncPending])
 
   const saveCapture = useCallback(async () => {
     if (!data || !activeTab) {
@@ -182,76 +225,48 @@ export function App({ surface }: { surface: ChromeSurface }) {
       return
     }
 
-    const memory: UrlMemory = {
-      id: createId('memory'),
-      projectId: data.activeProjectId,
-      url: activeTab.url,
-      domain: activeTab.domain,
-      surface: activeTab.surface,
-      note: note.trim(),
-      createdAt: nowIso()
-    }
-
-    let outboxItem: CaptureOutboxItem
+    if (savingRef.current) return
+    savingRef.current = true
     try {
-      outboxItem = {
-        memoryId: memory.id,
-        capture: createUrlMemoryCapture(memory, activeTab),
-        createdAt: nowIso()
+      // Selected text and the video position are a bonus: pages that block
+      // script injection return nothing and the memo is saved all the same.
+      const pageContext = await readPageContext(activeTab.tabId)
+      const memo: PageMemo = {
+        id: crypto.randomUUID(),
+        url: activeTab.url,
+        ...(activeTab.title ? { title: activeTab.title } : {}),
+        note: note.trim(),
+        ...(pageContext.selectedText ? { selectedText: pageContext.selectedText } : {}),
+        ...(pageContext.mediaTimeSeconds !== undefined ? { mediaTimeSeconds: pageContext.mediaTimeSeconds } : {}),
+        createdAt: new Date().toISOString()
       }
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : t('capture.createError'))
-      return
-    }
 
-    const saved: AppData = {
-      ...data,
-      memories: [memory, ...data.memories],
-      sync: { ...data.sync, outbox: [outboxItem, ...data.sync.outbox] }
-    }
-    try {
-      await persist(saved)
-    } catch {
-      setStatus(t('capture.saveError'))
-      return
-    }
-    setNote('')
+      let outboxItem: CaptureOutboxItem
+      try {
+        outboxItem = { capture: createMemoCapture(memo), createdAt: memo.createdAt }
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : t('capture.createError'))
+        return
+      }
 
-    if (!saved.sync.endpointUrl || !apiToken) {
+      try {
+        await update((current) => ({
+          ...current,
+          memos: [memo, ...current.memos],
+          sync: { ...current.sync, outbox: [outboxItem, ...current.sync.outbox] }
+        }))
+      } catch {
+        setStatus(t('capture.saveError'))
+        return
+      }
+      // The memo is safe on this device from here on; sending is best effort.
+      setNote('')
       setStatus(t('capture.savedLocally'))
-      return
+    } finally {
+      savingRef.current = false
     }
-
-    const result = await postCapture({ endpointUrl: saved.sync.endpointUrl, apiToken }, outboxItem.capture)
-    if (result.ok) refreshLinkedThoughtsForUrl(outboxItem.capture.data.context?.browser?.url)
-    const next: AppData = {
-      ...saved,
-      sync: {
-        ...saved.sync,
-        outbox: result.ok
-          ? saved.sync.outbox.filter((item) => item.capture.id !== outboxItem.capture.id)
-          : saved.sync.outbox.map((item) => item.capture.id === outboxItem.capture.id ? { ...item, lastError: result.error } : item)
-      }
-    }
-    try {
-      await persist(next)
-    } catch {
-      setStatus(result.ok ? t('capture.remoteStateSaveError') : t('capture.outboxStateSaveError'))
-      return
-    }
-    setStatus(result.ok ? t('capture.remoteSaved') : t('capture.queued', { error: result.error }))
-  }, [activeTab, apiToken, data, note, persist, refreshLinkedThoughtsForUrl, t])
-
-  const selectDeploymentMode = (mode: DeploymentMode) => {
-    if (mode === deploymentMode) return
-    settingsDirtyRef.current = true
-    setDeploymentMode(mode)
-    setEndpoint('')
-    setApiToken('')
-    setTokenInput('')
-    setConnectionStatus('')
-    setStatus('')
-  }
+    await syncPending('save')
+  }, [activeTab, data, note, syncPending, t, update])
 
   const markSettingsDirty = () => {
     settingsDirtyRef.current = true
@@ -292,64 +307,26 @@ export function App({ surface }: { surface: ChromeSurface }) {
   const updateDeveloperMode = async (developerMode: boolean) => {
     if (!data) return
     try {
-      await persist({ ...data, sync: { ...data.sync, developerMode } })
+      await update((current) => ({ ...current, sync: { ...current.sync, developerMode } }))
     } catch {
       setStatus(t('settings.developerModeSaveError'))
-    }
-  }
-
-  const startLocalMode = async () => {
-    if (!data) return
-    const next: AppData = {
-      ...data,
-      sync: { ...data.sync, mode: 'local', setupComplete: true, endpointUrl: '' }
-    }
-    try {
-      await saveStoredSettings({ data: next, apiToken: '', brainApiToken })
-      setData(next)
-      setDeploymentMode('local')
-      setEndpoint('')
-      setApiToken('')
-      setTokenInput('')
-      settingsDirtyRef.current = false
-      brainSettingsDirtyRef.current = false
-      setStatus(t('settings.localModeSaved'))
-      setScreen('capture')
-    } catch {
-      setStatus(t('settings.localModeSaveError'))
     }
   }
 
   const saveSettings = async () => {
     if (!data) return
     try {
-      const endpointUrl = endpoint.trim() ? normalizeEndpointUrl(endpoint) : ''
-      const modeChanged = deploymentMode !== data.sync.mode
-      const nextApiToken = tokenInput.trim() || (modeChanged ? '' : apiToken)
-      if (deploymentMode === 'cloudflare' && (!endpointUrl || !nextApiToken)) {
-        throw new Error(t('settings.cloudflareRequirements'))
-      }
-      if ((endpointUrl === '') !== (nextApiToken === '')) {
-        throw new Error(t('settings.pairedCredentials'))
-      }
       const brainEndpointUrl = brainEndpoint.trim() ? normalizeBrainEndpointUrl(brainEndpoint) : DEFAULT_BRAIN_SERVER_URL
       const nextBrainApiToken = brainTokenInput.trim() || brainApiToken
-      const next: AppData = {
-        ...data,
-        sync: { ...data.sync, mode: deploymentMode, setupComplete: true, endpointUrl, brainEndpointUrl }
-      }
-      await saveStoredSettings({ data: next, apiToken: nextApiToken, brainApiToken: nextBrainApiToken })
+      const { data: next } = await updateStoredSettings((current) => ({
+        ...current,
+        sync: { ...current.sync, brainEndpointUrl }
+      }), { brainApiToken: nextBrainApiToken })
       setData(next)
-      setApiToken(nextApiToken)
-      setTokenInput('')
-      setEndpoint(endpointUrl)
       setBrainApiToken(nextBrainApiToken)
       setBrainTokenInput('')
       setBrainEndpoint(brainEndpointUrl)
-      setConnectionStatus('')
-      setStatus(endpointUrl && nextApiToken
-        ? deploymentMode === 'local' ? t('settings.localConnectionSaved') : t('settings.cloudflareConnectionSaved')
-        : t('settings.deviceOnlySaved'))
+      setStatus(t('settings.saved'))
       settingsDirtyRef.current = false
       brainSettingsDirtyRef.current = false
       setScreen('capture')
@@ -358,56 +335,76 @@ export function App({ surface }: { surface: ChromeSurface }) {
     }
   }
 
-  const verifyConnection = async () => {
-    if (!data || connectionChecking) return
+  /** Paste one line, and the server is connected: validate, store, then ask the server once. */
+  const connect = async (input: string) => {
+    if (connectionChecking) return
     setConnectionChecking(true)
     setConnectionStatus(t('settings.connectionSaving'))
-    const nextApiToken = tokenInput.trim() || apiToken
-    const result = await checkContextServerConnection({ endpointUrl: endpoint, apiToken: nextApiToken })
-    if (!result.ok) {
-      setConnectionStatus(result.error)
-      setConnectionChecking(false)
-      return
-    }
-
     try {
-      const endpointUrl = normalizeEndpointUrl(endpoint)
-      const next: AppData = {
-        ...data,
-        sync: { ...data.sync, mode: deploymentMode, setupComplete: true, endpointUrl }
+      const result = await connectWithConnectionString(input)
+      if (result.status === 'invalid') {
+        setConnectionStatus(t(`connection.invalid.${result.reason}`))
+        return
       }
-      await saveStoredSettings({ data: next, apiToken: nextApiToken, brainApiToken })
-      setData(next)
-      setEndpoint(endpointUrl)
-      setApiToken(nextApiToken)
-      setTokenInput('')
-    setConnectionStatus(t('settings.connectionSaved'))
-      setStatus(deploymentMode === 'local' ? t('settings.localConnectionSaved') : t('settings.cloudflareConnectionSaved'))
-      settingsDirtyRef.current = brainSettingsDirtyRef.current
-    } catch (error) {
-      setConnectionStatus(error instanceof Error ? error.message : t('settings.connectionSaveError'))
+      if (result.status === 'storage-error') {
+        setConnectionStatus(t('settings.connectionSaveError'))
+        return
+      }
+      // Never keep the pasted line around: it contains the token.
+      setConnectionInput('')
+      setData(result.data)
+      setApiToken(result.apiToken)
+      setConnectionStatus(result.check.ok ? t('connection.connected') : t(`connection.check.${result.check.kind}`))
     } finally {
       setConnectionChecking(false)
     }
   }
 
-  const clearApiToken = async () => {
-    if (!data) return
+  /** A server address alone: sign in at the server and let it issue the token. */
+  const signIn = async (input: string) => {
+    if (connectionChecking) return
+    setConnectionChecking(true)
+    setConnectionStatus(t('login.waiting'))
     try {
-      await saveStoredSettings({ data, apiToken: '', brainApiToken })
+      const result = await connectWithLogin(input)
+      if (result.status === 'invalid') {
+        setConnectionStatus(t(`connection.invalid.${result.reason}`))
+        return
+      }
+      if (result.status === 'storage-error') {
+        setConnectionStatus(t('settings.connectionSaveError'))
+        return
+      }
+      if (result.status === 'login-failed') {
+        const message = t(`login.failed.${result.reason}`)
+        setConnectionStatus(result.detail ? `${message} (${result.detail})` : message)
+        return
+      }
+      setConnectionInput('')
+      setData(result.data)
+      setApiToken(result.apiToken)
+      setConnectionStatus(t('login.connected'))
+    } finally {
+      setConnectionChecking(false)
+    }
+  }
+
+  const disconnect = async () => {
+    try {
+      const result = await disconnectContextServer()
+      setData(result.data)
       setApiToken('')
-      setTokenInput('')
-      setConnectionStatus('')
-      setStatus(t('settings.apiTokenDeleted'))
+      setConnectionInput('')
+      setConnectionStatus(t(result.serverToken === 'revoked' ? 'connection.disconnectedRevoked' : result.serverToken === 'revoke-failed' ? 'connection.disconnectedRevokeFailed' : 'connection.disconnected'))
     } catch {
-      setStatus(t('settings.apiTokenDeleteError'))
+      setConnectionStatus(t('connection.disconnectError'))
     }
   }
 
   const clearBrainApiToken = async () => {
     if (!data) return
     try {
-      await saveStoredSettings({ data, apiToken, brainApiToken: '' })
+      await updateStoredSettings((current) => current, { brainApiToken: '' })
       setBrainApiToken('')
       setBrainTokenInput('')
       setStatus(t('settings.brainTokenDeleted'))
@@ -416,37 +413,12 @@ export function App({ surface }: { surface: ChromeSurface }) {
     }
   }
 
-  const retryPending = async () => {
-    if (!data?.sync.endpointUrl || !apiToken || data.sync.outbox.length === 0) return
-    const config = { endpointUrl: data.sync.endpointUrl, apiToken }
-    const results = await Promise.all(data.sync.outbox.map(async (item) => ({ item, result: await postCapture(config, item.capture) })))
-    const succeeded = new Set(results.filter(({ result }) => result.ok).map(({ item }) => item.capture.id))
-    const failed = new Map(results.filter(({ result }) => !result.ok).map(({ item, result }) => [item.capture.id, result.ok ? '' : result.error]))
-    for (const { item, result } of results) {
-      if (result.ok) refreshLinkedThoughtsForUrl(item.capture.data.context?.browser?.url)
-    }
-    try {
-      await persist({
-        ...data,
-        sync: {
-          ...data.sync,
-          outbox: data.sync.outbox
-            .filter((item) => !succeeded.has(item.capture.id))
-            .map((item) => failed.has(item.capture.id) ? { ...item, lastError: failed.get(item.capture.id) } : item)
-        }
-      })
-    } catch {
-      setStatus(t('capture.pendingStateSaveError'))
-      return
-    }
-    setStatus(succeeded.size === results.length
-      ? t('settings.retryAll')
-      : t('settings.retrySome', { sent: succeeded.size, pending: results.length - succeeded.size }))
-  }
+  const retryPending = () => syncPending('manual')
 
   const loadThoughts = useCallback(async () => {
     if (!data?.sync.endpointUrl || !apiToken) {
-      setThoughtStatus(t('thoughts.connectionRequired'))
+      // Without a server the list is simply the memos stored on this device.
+      setThoughtStatus('')
       setThoughts([])
       return
     }
@@ -454,10 +426,10 @@ export function App({ surface }: { surface: ChromeSurface }) {
     const result = await listRemoteCaptures({ endpointUrl: data.sync.endpointUrl, apiToken })
     if (result.ok) {
       setThoughts(result.captures)
-    setThoughtStatus(result.captures.length > 0 ? '' : t('thoughts.empty'))
+      setThoughtStatus('')
     } else {
       setThoughts([])
-    setThoughtStatus(t('thoughts.loadError', { error: result.error }))
+      setThoughtStatus(t('thoughts.loadError', { error: result.error }))
     }
   }, [apiToken, data, t])
 
@@ -473,16 +445,30 @@ export function App({ surface }: { surface: ChromeSurface }) {
     if (!currentUrl) {
       linkedThoughtsLoader.cancel()
       setLinkedThoughts([])
+      activeTabUrlRef.current = undefined
       return
     }
-    if (activeTabUrlRef.current && activeTabUrlRef.current !== currentUrl && noteRef.current) {
-      setNote('')
-    setStatus(t('thoughts.linkChanged'))
-    }
+    const previousUrl = activeTabUrlRef.current
     activeTabUrlRef.current = currentUrl
-    setLinkedThoughts([])
-    linkedThoughtsLoader.load(currentUrl, loadLinkedThoughts, setLinkedThoughts)
-  }, [activeTab?.url, linkedThoughtsLoader, loadLinkedThoughts, t])
+    // A new timestamp or tracking parameter is still the same page: keep the
+    // draft and the visible memos, and only start over on a different page.
+    const samePage = previousUrl !== undefined && normalizeUrl(previousUrl) === normalizeUrl(currentUrl)
+    if (!samePage) {
+      if (previousUrl && noteRef.current) {
+        setNote('')
+        setStatus(t('thoughts.linkChanged'))
+      }
+      setLinkedThoughts([])
+    }
+    loadLinkedThoughtsForTab(currentUrl)
+  }, [activeTab?.url, linkedThoughtsLoader, loadLinkedThoughtsForTab, t])
+
+  const localNotes = useMemo(() => data ? localPageNotes(data) : [], [data])
+  const currentPageNotes = useMemo(
+    () => activeTab?.url ? mergePageNotes(pageNotesForUrl(localNotes, activeTab.url), pageNotesForUrl(linkedThoughts, activeTab.url)) : [],
+    [activeTab?.url, linkedThoughts, localNotes]
+  )
+  const allNotes = useMemo(() => mergePageNotes(localNotes, thoughts), [localNotes, thoughts])
 
   const openThoughts = () => {
     setThoughtUrlFilter('')
@@ -514,45 +500,27 @@ export function App({ surface }: { surface: ChromeSurface }) {
     }
   }
 
-  const openLinkedThoughts = () => {
-    if (!activeTab?.url) return
-    setThoughtQuery('')
-    setThoughtUrlFilter(activeTab.url)
-    setScreen('thoughts')
-    void loadThoughts()
-  }
-
-  const openThoughtLink = async (url: string | undefined): Promise<ThoughtLinkResult> => {
-    if (!url) return 'missing'
+  /** Goes back to the page a memo was written on (a video reopens at the noted moment). */
+  const openNotePage = async (thought: PageNote) => {
+    const url = noteOpenUrl(thought)
+    if (!url) {
+      setThoughtStatus(t('thoughts.linkMissing'))
+      return
+    }
     try {
       const destination = new URL(url)
       const isWebLink = destination.protocol === 'http:' || destination.protocol === 'https:'
       const isNewTab = destination.protocol === 'chrome:' && destination.hostname === 'newtab' && destination.pathname === '/'
-      const isExtensionsPage = destination.protocol === 'chrome:' && destination.hostname === 'extensions'
-      if (!isWebLink && !isNewTab && !isExtensionsPage) return 'invalid'
+      if (!isWebLink && !isNewTab) throw new Error('unsupported link')
       if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
         await chrome.tabs.create(isNewTab ? { active: true } : { url: destination.toString(), active: true })
-      } else {
-        const opened = window.open(isNewTab ? 'about:blank' : destination.toString(), '_blank', 'noopener,noreferrer')
-        if (!opened) return 'failed'
+      } else if (!window.open(isNewTab ? 'about:blank' : destination.toString(), '_blank', 'noopener,noreferrer')) {
+        throw new Error('blocked')
       }
-      return 'opened'
+      setThoughtStatus('')
     } catch {
-      return 'failed'
+      setThoughtStatus(t('thoughts.linkFailed'))
     }
-  }
-
-  const resumeThought = async (thought: RemoteCapture) => {
-    const linkResult = await openThoughtLink(thought.data.context?.browser?.url)
-    setNote(thought.data.content)
-    setScreen('capture')
-    setStatus(
-      linkResult === 'opened'
-        ? t('thoughts.resumeOpened')
-        : linkResult === 'missing'
-          ? t('thoughts.resumeMissing')
-          : t('thoughts.resumeFailed')
-    )
   }
 
   const deleteThought = async (thought: RemoteCapture) => {
@@ -575,7 +543,7 @@ export function App({ surface }: { surface: ChromeSurface }) {
       return
     }
 
-    const matchingThoughts = filterThoughtsForCopy(thoughts, range)
+    const matchingThoughts = filterThoughtsForCopy(allNotes, range)
     try {
       await copyTextToClipboard(formatThoughtsForClipboard(matchingThoughts, range.label, locale), locale)
     setCopyStatus(t('thoughts.copySuccess', { label: range.label, count: matchingThoughts.length }))
@@ -600,33 +568,26 @@ export function App({ surface }: { surface: ChromeSurface }) {
   if (storageLoadState !== 'ready' || !data) return <main className="capture-shell"><p>{t('app.storageLoading')}</p></main>
 
   const canCapture = !activeTab || canCaptureOnUrl(activeTab.url)
-  const visibleThoughts = thoughts.filter((thought) =>
+  const visibleThoughts = allNotes.filter((thought) =>
     thought.data.content.toLocaleLowerCase().includes(thoughtQuery.trim().toLocaleLowerCase()) &&
-    (!thoughtUrlFilter || thought.data.context?.browser?.url === thoughtUrlFilter)
+    (!thoughtUrlFilter || isNoteForUrl(thought, thoughtUrlFilter))
   )
+  const noteMeta = (thought: PageNote) => (
+    <>
+      {formatDate(new Date(thought.recordedAt), { dateStyle: 'medium', timeStyle: 'short' })}
+      {thought.data.context?.browser?.mediaTimeSeconds !== undefined
+        ? <span className="media-time" title={t('notes.mediaTime')}><Play size={11} aria-hidden="true" /><span className="sr-only">{t('notes.mediaTime')} </span>{formatMediaTime(thought.data.context.browser.mediaTimeSeconds)}</span>
+        : null}
+      {thought.local === 'pending' ? <span className="note-pending"><CloudOff size={11} aria-hidden="true" />{t('notes.pending')}</span> : null}
+    </>
+  )
+  const noteQuote = (thought: PageNote) => thought.data.context?.browser?.selectedText
+    ? <blockquote className="note-quote">{thought.data.context.browser.selectedText}</blockquote>
+    : null
 
   return (
-    <main className={`capture-shell ${surface === 'popup' ? 'is-popup' : ''}`}>
-      {screen === 'setup' ? (
-        <section className="capture-card setup-card" aria-labelledby="setup-title">
-          <header className="capture-header">
-            <div><p className="eyebrow">{t('setup.eyebrow')}</p><h1 id="setup-title">{t('setup.title')}</h1></div>
-          <Monitor size={20} aria-hidden="true" className="setup-icon" />
-          </header>
-          <p className="setup-intro">{t('setup.intro')}</p>
-          <div className="setup-mode-grid">
-            <button className="setup-mode-card" type="button" onClick={() => void startLocalMode()}>
-              <Monitor size={19} aria-hidden="true" />
-              <span><strong>{t('setup.localTitle')}</strong><small>{t('setup.localDescription')}</small></span>
-            </button>
-            <button className="setup-mode-card" type="button" onClick={() => { selectDeploymentMode('cloudflare'); setScreen('settings') }}>
-              <Cloud size={19} aria-hidden="true" />
-              <span><strong>{t('setup.cloudflareTitle')}</strong><small>{t('setup.cloudflareDescription')}</small></span>
-            </button>
-          </div>
-          <p className="help-text">{t('setup.legacyHint')}</p>
-        </section>
-      ) : screen === 'settings' ? (
+    <main className="capture-shell">
+      {screen === 'settings' ? (
         <section className="capture-card" aria-labelledby="settings-title">
           <header className="capture-header">
             <button className="icon-button" type="button" aria-label={t('app.backToCapture')} onClick={() => setScreen('capture')}><ArrowLeft size={17} /></button>
@@ -643,39 +604,47 @@ export function App({ surface }: { surface: ChromeSurface }) {
             </select>
           </label>
           <div className="settings-section-heading"><p className="eyebrow">{t('settings.storageEyebrow')}</p><h2>{t('settings.storageTitle')}</h2></div>
-          <div className="mode-picker" role="radiogroup" aria-label={t('settings.operationMode')}>
-            <label className={`mode-option ${deploymentMode === 'local' ? 'is-selected' : ''}`}>
-              <input type="radio" name="deployment-mode" checked={deploymentMode === 'local'} onChange={() => selectDeploymentMode('local')} />
-              <Monitor size={17} aria-hidden="true" />
-              <span><strong>{t('settings.local')}</strong><small>{t('settings.localDescription')}</small></span>
-            </label>
-            <label className={`mode-option ${deploymentMode === 'cloudflare' ? 'is-selected' : ''}`}>
-              <input type="radio" name="deployment-mode" checked={deploymentMode === 'cloudflare'} onChange={() => selectDeploymentMode('cloudflare')} />
-              <Cloud size={17} aria-hidden="true" />
-              <span><strong>{t('settings.cloudflare')}</strong><small>{t('settings.cloudflareDescription')}</small></span>
-            </label>
-          </div>
-          <p className="help-text">{deploymentMode === 'local' ? t('settings.localHelp') : t('settings.cloudflareHelp')}</p>
-          <label className="capture-field">
-            <span>{deploymentMode === 'local' ? t('settings.localEndpoint') : t('settings.cloudflareEndpoint')}</span>
-            <input value={endpoint} onChange={(event) => { markSettingsDirty(); setEndpoint(event.target.value); setConnectionStatus('') }} placeholder={deploymentMode === 'local' ? 'http://127.0.0.1:17001' : 'https://context.example.com'} inputMode="url" />
-          </label>
+          {data.sync.endpointUrl && apiToken ? (
+            <>
+              <p className="secret-status" role="status"><Cloud size={14} aria-hidden="true" /> <strong>{t('connection.connectedTo')}</strong> {connectionLabel(data.sync.endpointUrl)}</p>
+              <p className="help-text">{t('connection.connectedHelp')}</p>
+            </>
+          ) : <p className="help-text">{t('connection.notConnectedHelp')}</p>}
           <label className="capture-field settings-token-field">
-            <span>{t('settings.apiToken')}</span>
+            <span>{data.sync.endpointUrl && apiToken ? t('connection.replaceLabel') : t('connection.label')}</span>
             <input
-              type="password"
-              value={tokenInput}
-              onChange={(event) => { markSettingsDirty(); setTokenInput(event.target.value); setConnectionStatus('') }}
-              placeholder={apiToken ? t('settings.apiTokenConfiguredPlaceholder') : t('settings.apiTokenPlaceholder')}
-              autoComplete="new-password"
+              // An address is not secret; a line carrying a token is masked.
+              type={looksLikeConnectionString(connectionInput) ? 'password' : 'text'}
+              value={connectionInput}
+              disabled={connectionChecking}
+              onChange={(event) => { setConnectionInput(event.target.value); setConnectionStatus('') }}
+              onPaste={(event) => {
+                const pasted = event.clipboardData.getData('text').trim()
+                if (!pasted) return
+                event.preventDefault()
+                setConnectionInput(pasted)
+                setConnectionStatus('')
+                // A connection string connects as soon as it is pasted; an
+                // address waits for the sign-in button, which opens a window.
+                if (looksLikeConnectionString(pasted)) void connect(pasted)
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                void (looksLikeConnectionString(connectionInput) ? connect(connectionInput) : signIn(connectionInput))
+              }}
+              placeholder="https://context.example.com"
+              inputMode="url"
+              autoComplete="off"
               spellCheck={false}
             />
           </label>
-          <p className="secret-status" role="status"><strong>{t('settings.apiToken')}</strong>{apiToken ? ` ${t('settings.configured')}` : ` ${t('settings.notConfigured')}`}</p>
-          <p className="help-text">{t('settings.tokenStorageHelp')}</p>
-          {endpoint.trim() || tokenInput.trim() || apiToken ? <button className="secondary-button" type="button" disabled={connectionChecking} onClick={() => void verifyConnection()}>{connectionChecking ? <><RefreshCw size={17} className="spin" />{t('settings.connectionSaving')}</> : <><RefreshCw size={17} />{t('settings.verifyAndSave')}</>}</button> : null}
+          <p className="help-text">{t('connection.formatHelp')}</p>
+          {looksLikeConnectionString(connectionInput)
+            ? <button className="secondary-button" type="button" disabled={connectionChecking} onClick={() => void connect(connectionInput)}>{connectionChecking ? <><RefreshCw size={17} className="spin" />{t('settings.connectionSaving')}</> : <><Cloud size={17} />{t('connection.connect')}</>}</button>
+            : <button className="secondary-button" type="button" disabled={connectionChecking || !parseServerAddress(connectionInput).ok} onClick={() => void signIn(connectionInput)}>{connectionChecking ? <><RefreshCw size={17} className="spin" />{t('login.waiting')}</> : <><LogIn size={17} />{t('login.button')}</>}</button>}
           {connectionStatus ? <p className="connection-status" role="status">{connectionStatus}</p> : null}
-          {endpoint.trim() || tokenInput.trim() || apiToken ? <p className="help-text">{t('settings.applyHelp')}</p> : null}
+          {data.sync.endpointUrl || apiToken ? <button className="danger-button" type="button" onClick={() => void disconnect()}>{t('connection.disconnect')}</button> : null}
           <div className="settings-divider" />
           <div className="settings-section-heading"><p className="eyebrow">{t('settings.intelligenceEyebrow')}</p><h2>{t('settings.brainServer')}</h2></div>
           <label className="capture-field">
@@ -704,7 +673,6 @@ export function App({ surface }: { surface: ChromeSurface }) {
             <span><strong>{t('settings.developerMode')}</strong>{t('settings.developerModeDescription')}</span>
           </label>
           <button className="primary-button" type="button" onClick={() => void saveSettings()}><Check size={17} />{t('settings.save')}</button>
-          {apiToken ? <button className="danger-button" type="button" onClick={() => void clearApiToken()}>{t('settings.deleteApiToken')}</button> : null}
           {brainApiToken ? <button className="danger-button" type="button" onClick={() => void clearBrainApiToken()}>{t('settings.deleteBrainToken')}</button> : null}
           {data.sync.outbox.length > 0 ? <button className="secondary-button" type="button" onClick={() => void retryPending()}><Cloud size={17} />{t('settings.retryPending', { count: data.sync.outbox.length })}</button> : null}
         </section>
@@ -736,7 +704,7 @@ export function App({ surface }: { surface: ChromeSurface }) {
         <section className="capture-card" aria-labelledby="thoughts-title">
           <header className="capture-header">
             <button className="icon-button" type="button" aria-label={t('app.backToCapture')} onClick={() => setScreen('capture')}><ArrowLeft size={17} /></button>
-            <div><p className="eyebrow">Context Server</p><h1 id="thoughts-title">{t('thoughts.title')}</h1></div>
+            <div><p className="eyebrow">Context OS</p><h1 id="thoughts-title">{t('thoughts.title')}</h1></div>
             <button className="icon-button" type="button" aria-label={t('thoughts.refresh')} onClick={() => void loadThoughts()}><RefreshCw size={17} /></button>
           </header>
           <label className="capture-field search-field">
@@ -764,17 +732,19 @@ export function App({ surface }: { surface: ChromeSurface }) {
           <div className="thought-list" aria-live="polite">
             {visibleThoughts.map((thought) => (
               <article className="thought-row" key={thought.id}>
-                <button className="thought-content" type="button" onClick={() => resumeThought(thought)}>
+                <button className="thought-content" type="button" title={t('thoughts.openPage')} onClick={() => void openNotePage(thought)}>
                   {thought.data.context?.browser?.url ? <Link2 size={16} aria-label={t('thoughts.linked')} /> : null}
+                  {noteQuote(thought)}
                   <p>{thought.data.content}</p>
-                  <footer>{formatDate(new Date(thought.recordedAt), { dateStyle: 'medium', timeStyle: 'short' })}{thought.data.context?.browser?.title ? ` · ${thought.data.context.browser.title}` : ''}</footer>
+                  <footer>{noteMeta(thought)}{thought.data.context?.browser?.title ? <span className="note-title">{thought.data.context.browser.title}</span> : null}</footer>
                 </button>
-                {data.sync.developerMode ? <button className="delete-button" type="button" onClick={() => void deleteThought(thought)}><Trash2 size={14} />{t('thoughts.delete')}</button> : null}
+                {data.sync.developerMode && !thought.local ? <button className="delete-button" type="button" onClick={() => void deleteThought(thought)}><Trash2 size={14} />{t('thoughts.delete')}</button> : null}
               </article>
             ))}
           </div>
           {thoughtStatus ? <p className="help-text">{thoughtStatus}</p> : null}
-          {!thoughtStatus && thoughts.length > 0 && visibleThoughts.length === 0 ? <p className="help-text">{t('thoughts.noMatch')}</p> : null}
+          {!thoughtStatus && allNotes.length === 0 ? <p className="help-text">{t('thoughts.empty')}</p> : null}
+          {!thoughtStatus && allNotes.length > 0 && visibleThoughts.length === 0 ? <p className="help-text">{t('thoughts.noMatch')}</p> : null}
         </section>
       ) : (
         <section className="capture-card" aria-labelledby="capture-title">
@@ -786,7 +756,6 @@ export function App({ surface }: { surface: ChromeSurface }) {
             <Link2 size={17} aria-hidden="true" />
             <div><span>{t('capture.currentLink')}</span><strong>{activeTab?.title || t('capture.loadingTab')}</strong><code>{activeTab?.url || ''}</code></div>
           </div>
-          {linkedThoughts.length > 0 ? <button className="related-thought" type="button" onClick={openLinkedThoughts}><span>{t('capture.relatedExists')}</span><p>{linkedThoughts[0].data.content}</p><small>{t('capture.viewLinkThoughts')}</small></button> : null}
           <label className="capture-field">
             <span>{t('capture.note')}</span>
             <textarea
@@ -799,6 +768,20 @@ export function App({ surface }: { surface: ChromeSurface }) {
           </label>
           <button className="primary-button" type="button" disabled={!canCapture} onClick={() => void saveCapture()}>{canCapture ? <><Send size={17} />{t('capture.save')}</> : t('capture.unsupportedPageButton')}</button>
           <p className="shortcut">{t('capture.shortcut')}</p>
+          {currentPageNotes.length > 0 ? (
+            <section className="page-notes" aria-labelledby="page-notes-title">
+              <h2 id="page-notes-title">{t('capture.pageNotes', { count: currentPageNotes.length })}</h2>
+              <ol>
+                {currentPageNotes.map((pageNote) => (
+                  <li key={pageNote.id}>
+                    {noteQuote(pageNote)}
+                    <p>{pageNote.data.content}</p>
+                    <footer>{noteMeta(pageNote)}</footer>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          ) : null}
         </section>
       )}
       {status ? <p className="capture-status" role="status">{status}</p> : null}

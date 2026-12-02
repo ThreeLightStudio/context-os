@@ -1,8 +1,12 @@
+import { normalizeUrl } from "./normalizeUrl";
+
 export const MAX_JSON_BYTES = 128 * 1024;
 export const MAX_CAPTURE_BYTES = 32 * 1024;
 const MAX_URL_BYTES = 8 * 1024;
 const MAX_SHORT_TEXT_BYTES = 1024;
 const MAX_SELECTED_TEXT_BYTES = 64 * 1024;
+// Longer than any single recording; rejects timestamps sent in milliseconds.
+const MAX_MEDIA_TIME_SECONDS = 1_000_000;
 
 export type CaptureData = {
   kind: "capture";
@@ -17,7 +21,15 @@ export type CaptureData = {
     inputMethod?: string;
   };
   context?: {
-    browser?: { url?: string; title?: string; selectedText?: string };
+    browser?: {
+      url?: string;
+      /** Derived by the server from `url`; a client-supplied value is ignored. */
+      normalizedUrl?: string;
+      title?: string;
+      selectedText?: string;
+      /** Playback position, in seconds, of the video on the page when the memo was written. */
+      mediaTimeSeconds?: number;
+    };
     desktop?: { activeApplication?: string; windowTitle?: string };
     mobile?: { sharedUrl?: string; sharedTitle?: string; captureSurface?: string };
   };
@@ -88,6 +100,14 @@ function optionalRevision(value: unknown): number | undefined {
   return Number(value);
 }
 
+function optionalMediaTime(value: unknown, name: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > MAX_MEDIA_TIME_SECONDS) {
+    throw new ValidationError(`${name} must be a number of seconds from 0 to ${MAX_MEDIA_TIME_SECONDS}`);
+  }
+  return Math.round(value * 1000) / 1000;
+}
+
 function omitEmpty<T extends Record<string, unknown>>(value: T): T | undefined {
   const entries = Object.entries(value).filter(([, item]) => item !== undefined && item !== "");
   return entries.length === 0 ? undefined : Object.fromEntries(entries) as T;
@@ -100,11 +120,17 @@ function parseContext(input: unknown): CaptureData["context"] {
   const result: NonNullable<CaptureData["context"]> = {};
   if (context.browser !== undefined) {
     const browser = object(context.browser, "data.context.browser");
-    onlyKeys(browser, ["url", "title", "selectedText"], "data.context.browser");
+    onlyKeys(browser, ["url", "normalizedUrl", "title", "selectedText", "mediaTimeSeconds"], "data.context.browser");
+    // Validate a client-supplied normalizedUrl but never trust it: every
+    // record must carry the value this server's rules produce.
+    optionalString(browser.normalizedUrl, "data.context.browser.normalizedUrl", MAX_URL_BYTES);
+    const url = optionalString(browser.url, "data.context.browser.url", MAX_URL_BYTES);
     const clean = omitEmpty({
-      url: optionalString(browser.url, "data.context.browser.url", MAX_URL_BYTES),
+      url,
+      normalizedUrl: url === undefined ? undefined : normalizeUrl(url),
       title: optionalString(browser.title, "data.context.browser.title", MAX_SHORT_TEXT_BYTES),
       selectedText: optionalString(browser.selectedText, "data.context.browser.selectedText", MAX_SELECTED_TEXT_BYTES),
+      mediaTimeSeconds: optionalMediaTime(browser.mediaTimeSeconds, "data.context.browser.mediaTimeSeconds"),
     });
     if (clean) result.browser = clean;
   }

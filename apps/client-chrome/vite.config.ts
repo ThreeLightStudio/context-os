@@ -10,8 +10,12 @@ export default defineConfig({
     rollupOptions: {
       input: {
         sidepanel: resolve(__dirname, 'sidepanel.html'),
-        popup: resolve(__dirname, 'popup.html'),
-        options: resolve(__dirname, 'options.html')
+        options: resolve(__dirname, 'options.html'),
+        background: resolve(__dirname, 'src/background.ts')
+      },
+      output: {
+        // The manifest references the service worker by a fixed name.
+        entryFileNames: (chunk) => chunk.name === 'background' ? 'background.js' : 'assets/[name]-[hash].js'
       }
     }
   }

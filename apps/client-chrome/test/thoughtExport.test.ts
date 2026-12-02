@@ -32,7 +32,7 @@ describe('thought copy ranges', () => {
 describe('thought clipboard format', () => {
   it('keeps the thought, timestamp, and linked source together', () => {
     const copied = formatThoughtsForClipboard([captures[1]], '오늘 기록')
-    expect(copied).toContain('Context Shelf 생각 기록')
+    expect(copied).toContain('Context Shelf 메모')
     expect(copied).toContain('오늘 생각')
     expect(copied).toContain('출처: Example')
     expect(copied).toContain('URL: https://example.com')

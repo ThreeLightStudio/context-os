@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Local-first Chrome extension for saving and resuming browser work contexts.",
+  "description": "Local-first Chrome extension for writing memos next to the page or video you are looking at.",
   "license": "MIT",
   "scripts": {
     "dev": "vite --host 127.0.0.1",

@@ -4,15 +4,17 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { ContextApiClient, ContextApiError } from "./context-client.js";
 import { buildWorkState, contextEventPrefix, workNameMatches } from "./events.js";
 import { normalizeRecord } from "./normalize.js";
+import { normalizeUrl } from "./normalizeUrl.js";
+import { groupByPage, titleMatches } from "./pages.js";
 import type { McpConfig } from "./config.js";
 import type { ContextRecord, McpContextType, Work } from "./types.js";
 
 const MAX_CAPTURE_BYTES = 32 * 1024;
 const encoder = new TextEncoder();
 const readOnlyAnnotations = { readOnlyHint: true, destructiveHint: false };
-export const mcpInstructions = "Context OS is append-only. Read tools restore Context; create_context and update_context write only when read-write mode is enabled. update_context creates a new revision and never modifies an existing record. Never invent missing Work or context, and never log tokens or record content.";
+export const mcpInstructions = "Context OS holds short memos the user wrote while looking at a web page or video. Each memo is attached to that page: records carry `page` with the URL, title, any text that was selected, and the video playback position. Start with get_page_notes when you know the page (URL or part of its title); use search_context or get_recent_contexts otherwise. Records are append-only: create_context and update_context exist only in read-write mode, and update_context adds a new revision instead of modifying a record. Work grouping (get_active_context) is a legacy concept that only older records use. Never invent missing memos or page details, and never log tokens or record content.";
 
-export const canonicalReadToolNames = ["search_context", "get_context", "get_recent_contexts", "get_active_context"] as const;
+export const canonicalReadToolNames = ["get_page_notes", "search_context", "get_recent_contexts", "get_context", "get_active_context"] as const;
 export const canonicalWriteToolNames = ["create_context", "update_context"] as const;
 
 type ToolError = {
@@ -190,10 +192,65 @@ async function searchContextResult(client: ContextApiClient, query: string, limi
   const state = buildWorkState(sourceRecords);
   const records = sourceRecords
     .map((record) => normalizeRecord(record, state))
-    .filter((record) => [record.content, record.type, record.work?.name, record.source.client]
-      .some((value) => value?.toLocaleLowerCase().includes(normalizedQuery)))
+    .filter((record) => [
+      record.content,
+      record.page?.title,
+      record.page?.url,
+      record.page?.normalizedUrl,
+      record.page?.selectedText,
+      record.type,
+      record.work?.name,
+      record.source.client,
+    ].some((value) => value?.toLocaleLowerCase().includes(normalizedQuery)))
     .slice(0, limit);
   return { records, count: records.length, query };
+}
+
+export const DEFAULT_PAGE_NOTE_LIMIT = 200;
+
+/**
+ * Every memo attached to a page, oldest first. A URL is resolved by
+ * server-context's page lookup; a title needs one pass over the history
+ * because titles are matched by substring.
+ */
+export async function pageNotesResult(client: ContextApiClient, input: { url?: string; title?: string; limit?: number }) {
+  const url = input.url?.trim();
+  const title = input.title?.trim();
+  if (!url && !title) throw new McpInputError("url or title is required");
+  const limit = input.limit ?? DEFAULT_PAGE_NOTE_LIMIT;
+  const titleQuery = title?.toLocaleLowerCase();
+
+  const sourceRecords = url ? await client.listRecordsForUrl(url) : await allRecords(client);
+  const state = buildWorkState(sourceRecords);
+  const normalized = sourceRecords.map((record) => normalizeRecord(record, state));
+
+  let matching = normalized;
+  if (url) {
+    // Records stored before the server derived normalizedUrl were matched by
+    // their raw address; give them the identity that was asked for.
+    const normalizedUrl = normalizeUrl(url);
+    matching = normalized.map((record) => ({ ...record, page: { ...record.page, url: record.page?.url ?? url, normalizedUrl } }));
+    if (titleQuery) matching = matching.filter((record) => titleMatches(record, titleQuery));
+  } else if (titleQuery) {
+    // A page matches when any of its memos carries the title; then all of
+    // that page's memos are returned, including ones saved under another title.
+    const pages = new Set(normalized.filter((record) => titleMatches(record, titleQuery)).map((record) => record.page?.normalizedUrl));
+    matching = normalized.filter((record) => record.page?.normalizedUrl !== undefined && pages.has(record.page.normalizedUrl));
+  }
+
+  const total = matching.length;
+  // When there are more memos than the limit, keep the most recent ones.
+  const kept = [...matching]
+    .sort((left, right) => right.recordedAt.localeCompare(left.recordedAt) || right.id.localeCompare(left.id))
+    .slice(0, limit);
+  const pages = groupByPage(kept);
+  return {
+    query: { ...(url ? { url, normalizedUrl: normalizeUrl(url) } : {}), ...(title ? { title } : {}) },
+    pages,
+    pageCount: pages.length,
+    noteCount: kept.length,
+    truncated: total > kept.length,
+  };
 }
 
 async function workContextResult(client: ContextApiClient, workInput: string, limit: number) {
@@ -245,10 +302,31 @@ async function updateContextResult(client: ContextApiClient, id: string, content
 }
 
 export function registerContextTools(server: McpServer, client: ContextApiClient, config: McpConfig): void {
+  // Page-first lookups come first: a memo belongs to the page it was written on.
+  server.registerTool(
+    "get_page_notes",
+    {
+      description: "Return every memo the user attached to a web page or video, oldest first, with the page title, selected text, and video playback position. Pass the page URL (any form of it: tracking parameters, fragments, and YouTube timestamp or short-link variants resolve to the same page) or part of the page title. Use this first when the question is about a specific page or video.",
+      inputSchema: z.object({
+        url: z.string().min(1).optional().describe("Address of the page or video. Preferred: resolved by an indexed lookup."),
+        title: z.string().min(1).optional().describe("Part of the page title, case-insensitive. Scans the whole history; may match several pages."),
+        limit: z.number().int().min(1).max(1000).optional().describe("Maximum memos to return (default 200); the most recent are kept."),
+      }),
+      annotations: readOnlyAnnotations,
+    },
+    async ({ url, title, limit }) => {
+      try {
+        return await withToolLogging("get_page_notes", async () => success(await pageNotesResult(client, { url, title, limit })));
+      } catch (cause) {
+        return errorResult(toToolError(cause));
+      }
+    },
+  );
+
   server.registerTool(
     "search_context",
     {
-      description: "Search normalized Context OS records by content, type, Work name, or source client.",
+      description: "Search memos by text. Matches the memo content, the page title and URL it was attached to, the text selected on the page, and (for older records) type, Work name, or source client.",
       inputSchema: z.object({ query: z.string().min(1), limit: z.number().int().min(1).max(100).optional() }),
       annotations: readOnlyAnnotations,
     },
@@ -262,9 +340,25 @@ export function registerContextTools(server: McpServer, client: ContextApiClient
   );
 
   server.registerTool(
+    "get_recent_contexts",
+    {
+      description: "Return the most recent memos, newest first, each with the page it was attached to (URL, title, selected text, video playback position). Optionally limit to a duration such as 2h or an ISO-8601 timestamp.",
+      inputSchema: z.object({ limit: z.number().int().min(1).max(100).optional(), since: z.string().min(1).optional() }),
+      annotations: readOnlyAnnotations,
+    },
+    async ({ limit = 20, since }) => {
+      try {
+        return await withToolLogging("get_recent_contexts", async () => success(await recentContextResult(client, limit, since)));
+      } catch (cause) {
+        return errorResult(toToolError(cause));
+      }
+    },
+  );
+
+  server.registerTool(
     "get_context",
     {
-      description: "Return one normalized Context OS record by record ID.",
+      description: "Return one memo by record ID, with the page it was attached to.",
       inputSchema: z.object({ id: z.string().min(1) }),
       annotations: readOnlyAnnotations,
     },
@@ -281,26 +375,12 @@ export function registerContextTools(server: McpServer, client: ContextApiClient
     },
   );
 
-  server.registerTool(
-    "get_recent_contexts",
-    {
-      description: "Return recent normalized Context OS records, optionally limited to a duration or timestamp.",
-      inputSchema: z.object({ limit: z.number().int().min(1).max(100).optional(), since: z.string().min(1).optional() }),
-      annotations: readOnlyAnnotations,
-    },
-    async ({ limit = 20, since }) => {
-      try {
-        return await withToolLogging("get_recent_contexts", async () => success(await recentContextResult(client, limit, since)));
-      } catch (cause) {
-        return errorResult(toToolError(cause));
-      }
-    },
-  );
-
+  // Work grouping predates page-attached memos. It keeps working for existing
+  // records and clients, but new memos are not organized by Work.
   server.registerTool(
     "get_active_context",
     {
-      description: "Return the current active Context OS Work and its latest resume note.",
+      description: "Legacy: return the active Work and its resume note from older Work-based records. New memos are attached to pages, not Works; prefer get_page_notes or get_recent_contexts.",
       inputSchema: z.object({}),
       annotations: readOnlyAnnotations,
     },
@@ -348,7 +428,7 @@ export function registerContextTools(server: McpServer, client: ContextApiClient
   server.registerTool(
     "get_work_context",
     {
-      description: "Deprecated alias for work-filtered Context lookup.",
+      description: "Deprecated: return older records grouped under a Work. Prefer get_page_notes.",
       inputSchema: z.object({ work: z.string().min(1), limit: z.number().int().min(1).max(100).optional() }),
       annotations: readOnlyAnnotations,
     },

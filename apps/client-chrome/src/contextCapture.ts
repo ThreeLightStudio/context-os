@@ -1,4 +1,4 @@
-import type { ContextCapture, SavedTab, UrlMemory } from './types'
+import type { BrowserContext, ContextCapture, PageMemo } from './types'
 
 export const MAX_CAPTURE_BYTES = 32 * 1024
 export const MAX_JSON_BYTES = 128 * 1024
@@ -24,19 +24,29 @@ function optional(value: string | undefined) {
   return value?.trim() || undefined
 }
 
-export function createUrlMemoryCapture(memory: UrlMemory, tab: Pick<SavedTab, 'url' | 'title'>): ContextCapture {
-  const content = memory.note.trim()
-  if (!content) throw new CaptureValidationError('Memory note must not be empty.')
+/** The record sent to the Context Server for a memo; it shares the memo's id. */
+export function createMemoCapture(memo: PageMemo): ContextCapture {
+  const content = memo.note.trim()
+  if (!content) throw new CaptureValidationError('Memo must not be empty.')
   if (byteLength(content) > MAX_CAPTURE_BYTES) {
-    throw new CaptureValidationError('Memory note exceeds the 32KB capture limit.')
+    throw new CaptureValidationError('Memo exceeds the 32KB capture limit.')
   }
 
-  const url = optional(tab.url)
-  const title = optional(tab.title)
-  const browser = { ...(url ? { url } : {}), ...(title ? { title } : {}) }
+  const url = optional(memo.url)
+  const title = optional(memo.title)
+  const selectedText = optional(memo.selectedText)
+  const mediaTimeSeconds = typeof memo.mediaTimeSeconds === 'number' && Number.isFinite(memo.mediaTimeSeconds) && memo.mediaTimeSeconds >= 0
+    ? memo.mediaTimeSeconds
+    : undefined
+  const browser: BrowserContext = {
+    ...(url ? { url } : {}),
+    ...(title ? { title } : {}),
+    ...(selectedText ? { selectedText } : {}),
+    ...(mediaTimeSeconds !== undefined ? { mediaTimeSeconds } : {})
+  }
   const capture: ContextCapture = {
-    id: crypto.randomUUID(),
-    recordedAt: memory.createdAt,
+    id: memo.id,
+    recordedAt: memo.createdAt,
     data: {
       kind: 'capture',
       content,
@@ -90,13 +100,29 @@ export async function checkContextServerConnection(config: ContextServerConfig):
   }
 }
 
-export async function postCapture(config: ContextServerConfig, capture: ContextCapture): Promise<{ ok: true } | { ok: false; error: string }> {
+export type PostCaptureResult =
+  | { ok: true }
+  /**
+   * `retryLater` is true when the failure says nothing about this capture
+   * (server down, offline, rate limited, token rejected), so later captures
+   * would fail the same way.
+   */
+  | { ok: false; error: string; status?: number; retryLater: boolean }
+
+export async function postCapture(config: ContextServerConfig, capture: ContextCapture, options: { signal?: AbortSignal } = {}): Promise<PostCaptureResult> {
+  let endpointUrl: string
+  let apiToken: string
   try {
-    const { endpointUrl, apiToken } = getServerConfig(config)
+    ({ endpointUrl, apiToken } = getServerConfig(config))
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'Context Server is not configured.', retryLater: true }
+  }
+  try {
     const response = await fetch(`${endpointUrl}/v1/records`, {
       method: 'POST',
       headers: createHeaders(apiToken, { 'content-type': 'application/json' }),
-      body: JSON.stringify(capture)
+      body: JSON.stringify(capture),
+      signal: options.signal
     })
     if (response.status === 201 || response.status === 200) return { ok: true }
     let message = `Server returned ${response.status}.`
@@ -106,9 +132,10 @@ export async function postCapture(config: ContextServerConfig, capture: ContextC
     } catch {
       // Keep the HTTP status when a proxy or Worker returns non-JSON.
     }
-    return { ok: false, error: message }
+    const retryLater = response.status === 401 || response.status === 403 || response.status === 429 || response.status >= 500
+    return { ok: false, error: message, status: response.status, retryLater }
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'Network request failed.' }
+    return { ok: false, error: error instanceof Error ? error.message : 'Network request failed.', retryLater: true }
   }
 }
 
@@ -120,7 +147,8 @@ export type RemoteCapture = {
     kind: 'capture'
     content: string
     source: { client: string }
-    context?: { browser?: { url?: string; title?: string } }
+    /** `normalizedUrl` is derived by the Context Server; older records do not have it. */
+    context?: { browser?: BrowserContext & { normalizedUrl?: string } }
   }
 }
 

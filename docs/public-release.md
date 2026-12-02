@@ -12,7 +12,7 @@ rg -n -i 'workers\.dev|gh[pousr]_|sk-[A-Za-z0-9_-]{20,}|BEGIN [A-Z ]*PRIVATE KEY
 pnpm verify
 ```
 
-`ThreeLightStudio`와 Chrome 샘플 데이터의 `MapBridge`는 의도적으로 유지합니다. 실제 token, `.env`, `.dev.vars`, `wrangler.jsonc`, `.wrangler` 데이터는 결과에 포함되면 안 됩니다.
+`ThreeLightStudio`와 Chrome 저장소 마이그레이션 테스트 데이터의 `MapBridge`는 의도적으로 유지합니다. `apps/client-chrome/public/manifest.json`의 `key`는 확장 ID를 고정하는 **공개 키**이며 비밀값이 아닙니다. 짝이 되는 개인 키(`.pem`)는 저장소에 두지 않습니다. 실제 token, `.env`, `.dev.vars`, `wrangler.jsonc`, `.wrangler` 데이터는 결과에 포함되면 안 됩니다.
 
 Raycast Store에 공개할 경우 `ThreeLightStudio` 이름의 Raycast publisher
 account가 먼저 존재해야 합니다. 그 계정으로 manifest 검증을 통과하기 전에는
