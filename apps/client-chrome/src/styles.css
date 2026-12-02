@@ -19,13 +19,21 @@ button { cursor: pointer; }
 .source-row strong { margin-top: 5px; color: #f1f1f1; font-size: 14px; }
 .source-row code { margin-top: 4px; color: #a0a2a4; font-size: 12px; }
 .page-notes { margin-top: 20px; border-top: 1px solid #3a3c3e; }
-.page-notes h2 { margin: 14px 0 4px; color: #9fc4ff; font-size: 12px; font-weight: 700; letter-spacing: .02em; }
+.page-notes-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 14px 0 4px; }
+.page-notes-copy { display: inline-flex; align-items: center; gap: 5px; flex: none; min-height: 28px; padding: 0 9px; border: 1px solid #46484a; border-radius: 8px; background: #292a2c; color: #d9dbdd; font-size: 12px; font-weight: 650; }
+.page-notes-copy:hover { border-color: #9fc4ff; color: #e5efff; }
+.page-notes h2 { margin: 0; color: #9fc4ff; font-size: 12px; font-weight: 700; letter-spacing: .02em; }
 .page-notes ol { display: grid; margin: 0; padding: 0; list-style: none; }
 .page-notes li { min-width: 0; padding: 12px 0; border-bottom: 1px solid #323436; }
 .page-notes li:last-child { border-bottom: 0; }
 .page-notes p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; color: #e7e9ec; font-size: 14px; line-height: 1.55; }
 .page-notes footer, .thought-content footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 8px; color: #96989a; font-size: 12px; }
 .note-quote { margin: 0 0 8px; padding: 2px 0 2px 10px; border-left: 2px solid #5b6f8e; overflow-wrap: anywhere; white-space: pre-wrap; color: #aeb6c2; font-size: 13px; line-height: 1.5; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+.quote-preview { margin-bottom: 14px; }
+.quote-preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: #9b9d9f; font-size: 12px; font-weight: 700; letter-spacing: .04em; }
+.quote-preview-remove { display: grid; width: 24px; height: 24px; place-items: center; border: 1px solid #46484a; border-radius: 7px; background: #292a2c; color: #d9dbdd; }
+.quote-preview-remove:hover { border-color: #9fc4ff; color: #e5efff; }
+.quote-preview .note-quote { margin: 0; -webkit-line-clamp: 3; }
 .media-time, .note-pending { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-variant-numeric: tabular-nums; font-weight: 700; }
 .media-time { background: #2b3544; color: #cfe1ff; }
 .note-pending { background: #3a3324; color: #e6cf9a; }

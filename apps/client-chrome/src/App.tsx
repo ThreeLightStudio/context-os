@@ -1,4 +1,4 @@
-import { ArrowLeft, CalendarDays, Check, Cloud, CloudOff, Copy, Link2, LogIn, Play, RefreshCw, Search, Send, Settings, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowLeft, CalendarDays, Check, Cloud, CloudOff, Copy, Link2, LogIn, Play, RefreshCw, Search, Send, Settings, Sparkles, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getActiveTab, readPageContext, subscribeToActiveTab } from './chromeApi'
 import { getBrowserTimeZone, getLocalDate, normalizeBrainEndpointUrl, runDailySummary } from './brainCapture'
@@ -8,6 +8,7 @@ import { connectionLabel, connectWithConnectionString, connectWithLogin, disconn
 import { looksLikeConnectionString, parseServerAddress } from './connectionString'
 import { createMemoCapture, deleteRemoteCapture, listRemoteCaptures } from './contextCapture'
 import type { RemoteCapture } from './contextCapture'
+import { getDraft, removeDraft, setDraft } from './drafts'
 import { filterLinkedThoughtsForUrl, LinkedThoughtsLoader } from './linkedThoughts'
 import { createI18n, resolveLocale } from './i18n'
 import { normalizeUrl } from './normalizeUrl'
@@ -15,14 +16,18 @@ import { formatMediaTime, isNoteForUrl, localPageNotes, mergePageNotes, noteOpen
 import type { PageNote } from './pageNotes'
 import type { LocalePreference } from './i18n'
 import { flushOutbox } from './outboxSync'
+import { quoteAfterDismiss, quoteAfterRead, selectedTextForSave, UNREAD_QUOTE } from './quotePreview'
+import type { QuotePreviewState } from './quotePreview'
 import { closeSidePanelOnToggle } from './sidePanelToggle'
-import { loadLocalePreference, loadStoredSettings, saveLocalePreference, subscribeToLocalePreferenceChanges, subscribeToStoredSettingsChanges, updateAppData, updateStoredSettings } from './storage'
-import { copyTextToClipboard, filterThoughtsForCopy, formatThoughtsForClipboard, getThoughtCopyRange } from './thoughtExport'
+import { loadDrafts, loadLocalePreference, loadStoredSettings, saveLocalePreference, subscribeToLocalePreferenceChanges, subscribeToStoredSettingsChanges, updateAppData, updateDrafts, updateStoredSettings } from './storage'
+import { copyTextToClipboard, filterThoughtsForCopy, formatPageNotesForClipboard, formatThoughtsForClipboard, getThoughtCopyRange } from './thoughtExport'
 import type { ActiveTab, AppData, CaptureOutboxItem, ChromeSurface, PageMemo } from './types'
 import type { ThoughtCopyRange } from './thoughtExport'
 
 type Screen = 'capture' | 'settings' | 'thoughts' | 'summary'
 type StorageLoadState = 'loading' | 'ready' | 'error'
+
+const DRAFT_SAVE_DELAY_MS = 400
 
 export function canCaptureOnUrl(url: string | undefined) {
   if (!url) return false
@@ -68,6 +73,17 @@ export function App({ surface }: { surface: ChromeSurface }) {
   const activeTabUrlRef = useRef<string | undefined>(undefined)
   const noteRef = useRef('')
   const savingRef = useRef(false)
+  const activeTabRef = useRef<ActiveTab | null>(null)
+  const noteInputRef = useRef<HTMLTextAreaElement>(null)
+  /** The quote shown above the input; `quoteText` mirrors it for rendering. */
+  const quoteRef = useRef<QuotePreviewState>(UNREAD_QUOTE)
+  const quoteReadSeqRef = useRef(0)
+  /** The preview read in flight, so a save started right after it waits for what will be shown. */
+  const quotePendingRef = useRef<Promise<void> | undefined>(undefined)
+  const [quoteText, setQuoteText] = useState<string | undefined>(undefined)
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  /** True while the input holds edits that are not in the drafts store yet. */
+  const draftDirtyRef = useRef(false)
   const screenRef = useRef<Screen>('capture')
   const tRef = useRef(t)
   const settingsDirtyRef = useRef(false)
@@ -150,6 +166,91 @@ export function App({ surface }: { surface: ChromeSurface }) {
     return next
   }, [])
 
+  /** Writes the input's text as the draft of a page (or removes it when blank). Never blocks typing or saving. */
+  const persistDraft = useCallback((url: string, text: string) => {
+    clearTimeout(draftTimerRef.current)
+    draftTimerRef.current = undefined
+    draftDirtyRef.current = false
+    const now = Date.now()
+    void updateDrafts((current) => setDraft(current, url, text, now)).catch(() => {})
+  }, [])
+
+  const clearDraft = useCallback((url: string) => {
+    clearTimeout(draftTimerRef.current)
+    draftTimerRef.current = undefined
+    draftDirtyRef.current = false
+    void updateDrafts((current) => removeDraft(current, url)).catch(() => {})
+  }, [])
+
+  const flushDraft = useCallback(() => {
+    const url = activeTabUrlRef.current
+    if (url && draftDirtyRef.current) persistDraft(url, noteRef.current)
+  }, [persistDraft])
+
+  const changeNote = (value: string) => {
+    setNote(value)
+    noteRef.current = value
+    draftDirtyRef.current = true
+    clearTimeout(draftTimerRef.current)
+    draftTimerRef.current = setTimeout(flushDraft, DRAFT_SAVE_DELAY_MS)
+  }
+
+  useEffect(() => {
+    // The panel can be closed at any moment: write what is typed as soon as it is hidden.
+    const onVisibilityChange = () => { if (document.visibilityState === 'hidden') flushDraft() }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('pagehide', flushDraft)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('pagehide', flushDraft)
+    }
+  }, [flushDraft])
+
+  const setQuoteState = useCallback((next: QuotePreviewState) => {
+    quoteRef.current = next
+    setQuoteText(next.text)
+  }, [])
+
+  /** Reads the selection of the page in view once, to show what a memo saved now would quote. */
+  const refreshQuote = useCallback(() => {
+    const tab = activeTabRef.current
+    if (!tab || screenRef.current !== 'capture' || !canCaptureOnUrl(tab.url)) return Promise.resolve()
+    const readSeq = ++quoteReadSeqRef.current
+    // Failing to read (chrome://, Web Store, …) just means there is nothing to show.
+    const pending = readPageContext(tab.tabId).then((context) => {
+      if (readSeq !== quoteReadSeqRef.current) return
+      setQuoteState(quoteAfterRead(quoteRef.current, context.selectedText))
+    }).catch(() => {})
+    quotePendingRef.current = pending
+    return pending
+  }, [setQuoteState])
+
+  useEffect(() => {
+    activeTabRef.current = activeTab
+  }, [activeTab])
+
+  // A different page or tab has a different selection: drop the preview.
+  const activePageKey = activeTab ? normalizeUrl(activeTab.url) : undefined
+  const activeTabId = activeTab?.tabId
+  useEffect(() => {
+    quoteReadSeqRef.current += 1
+    setQuoteState(UNREAD_QUOTE)
+    if (activePageKey !== undefined && document.activeElement === noteInputRef.current) void refreshQuote()
+  }, [activePageKey, activeTabId, refreshQuote, setQuoteState])
+
+  useEffect(() => {
+    const onVisibilityChange = () => { if (document.visibilityState === 'visible') void refreshQuote() }
+    // Clicking anywhere in the panel after selecting on the page (the save
+    // button included) refreshes the preview, not only focusing the input.
+    const onWindowFocus = () => { void refreshQuote() }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('focus', onWindowFocus)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('focus', onWindowFocus)
+    }
+  }, [refreshQuote])
+
   useEffect(() => surface === 'sidepanel' ? closeSidePanelOnToggle() : undefined, [surface])
 
   const linkedEndpointUrl = data?.sync.endpointUrl ?? ''
@@ -228,15 +329,19 @@ export function App({ surface }: { surface: ChromeSurface }) {
     if (savingRef.current) return
     savingRef.current = true
     try {
-      // Selected text and the video position are a bonus: pages that block
-      // script injection return nothing and the memo is saved all the same.
+      // The video position is a bonus: pages that block script injection
+      // return nothing and the memo is saved all the same. The quote is the one
+      // shown in the preview; only when no preview was read is it read here.
+      // A preview read started by the click that triggered this save finishes first.
+      await quotePendingRef.current
       const pageContext = await readPageContext(activeTab.tabId)
+      const selectedText = selectedTextForSave(quoteRef.current, pageContext.selectedText)
       const memo: PageMemo = {
         id: crypto.randomUUID(),
         url: activeTab.url,
         ...(activeTab.title ? { title: activeTab.title } : {}),
         note: note.trim(),
-        ...(pageContext.selectedText ? { selectedText: pageContext.selectedText } : {}),
+        ...(selectedText ? { selectedText } : {}),
         ...(pageContext.mediaTimeSeconds !== undefined ? { mediaTimeSeconds: pageContext.mediaTimeSeconds } : {}),
         createdAt: new Date().toISOString()
       }
@@ -260,13 +365,22 @@ export function App({ surface }: { surface: ChromeSurface }) {
         return
       }
       // The memo is safe on this device from here on; sending is best effort.
-      setNote('')
+      clearDraft(memo.url)
+      // The quote was used for this memo; the next one starts from a fresh read.
+      quoteReadSeqRef.current += 1
+      setQuoteState(UNREAD_QUOTE)
+      if (document.activeElement === noteInputRef.current) void refreshQuote()
+      const currentUrl = activeTabUrlRef.current
+      if (!currentUrl || normalizeUrl(currentUrl) === normalizeUrl(memo.url)) {
+        setNote('')
+        noteRef.current = ''
+      }
       setStatus(t('capture.savedLocally'))
     } finally {
       savingRef.current = false
     }
     await syncPending('save')
-  }, [activeTab, data, note, syncPending, t, update])
+  }, [activeTab, clearDraft, data, note, refreshQuote, setQuoteState, syncPending, t, update])
 
   const markSettingsDirty = () => {
     settingsDirtyRef.current = true
@@ -454,14 +568,23 @@ export function App({ surface }: { surface: ChromeSurface }) {
     // draft and the visible memos, and only start over on a different page.
     const samePage = previousUrl !== undefined && normalizeUrl(previousUrl) === normalizeUrl(currentUrl)
     if (!samePage) {
-      if (previousUrl && noteRef.current) {
-        setNote('')
-        setStatus(t('thoughts.linkChanged'))
-      }
+      // Keep what was being written for the page left, and bring back what was
+      // written for the page arrived at.
+      if (previousUrl && draftDirtyRef.current) persistDraft(previousUrl, noteRef.current)
+      setNote('')
+      noteRef.current = ''
+      draftDirtyRef.current = false
       setLinkedThoughts([])
+      void loadDrafts().then((drafts) => {
+        const draft = getDraft(drafts, currentUrl, Date.now())
+        // Skip it when the user already typed, or moved on, while it loaded.
+        if (!draft || noteRef.current !== '' || activeTabUrlRef.current !== currentUrl) return
+        setNote(draft)
+        noteRef.current = draft
+      }).catch(() => {})
     }
     loadLinkedThoughtsForTab(currentUrl)
-  }, [activeTab?.url, linkedThoughtsLoader, loadLinkedThoughtsForTab, t])
+  }, [activeTab?.url, linkedThoughtsLoader, loadLinkedThoughtsForTab, persistDraft])
 
   const localNotes = useMemo(() => data ? localPageNotes(data) : [], [data])
   const currentPageNotes = useMemo(
@@ -549,6 +672,17 @@ export function App({ surface }: { surface: ChromeSurface }) {
     setCopyStatus(t('thoughts.copySuccess', { label: range.label, count: matchingThoughts.length }))
     } catch (error) {
       setCopyStatus(error instanceof Error ? t('thoughts.copyErrorWithReason', { error: error.message }) : t('thoughts.copyError'))
+    }
+  }
+
+  /** Copies the memos listed under the input, including those not yet sent to the server. */
+  const copyPageNotes = async () => {
+    if (!activeTab || currentPageNotes.length === 0) return
+    try {
+      await copyTextToClipboard(formatPageNotesForClipboard(currentPageNotes, { title: activeTab.title, url: activeTab.url }, locale), locale)
+      setStatus(t('capture.copyPageNotesSuccess', { count: currentPageNotes.length }))
+    } catch (error) {
+      setStatus(error instanceof Error ? t('thoughts.copyErrorWithReason', { error: error.message }) : t('thoughts.copyError'))
     }
   }
 
@@ -756,12 +890,23 @@ export function App({ surface }: { surface: ChromeSurface }) {
             <Link2 size={17} aria-hidden="true" />
             <div><span>{t('capture.currentLink')}</span><strong>{activeTab?.title || t('capture.loadingTab')}</strong><code>{activeTab?.url || ''}</code></div>
           </div>
+          {quoteText ? (
+            <div className="quote-preview">
+              <div className="quote-preview-heading">
+                <span>{t('capture.quotePreview')}</span>
+                <button className="quote-preview-remove" type="button" aria-label={t('capture.quoteRemove')} title={t('capture.quoteRemove')} onClick={() => setQuoteState(quoteAfterDismiss(quoteRef.current))}><X size={14} aria-hidden="true" /></button>
+              </div>
+              <blockquote className="note-quote">{quoteText}</blockquote>
+            </div>
+          ) : null}
           <label className="capture-field">
             <span>{t('capture.note')}</span>
             <textarea
+              ref={noteInputRef}
               autoFocus
+              onFocus={() => void refreshQuote()}
               value={note}
-              onChange={(event) => setNote(event.target.value)}
+              onChange={(event) => changeNote(event.target.value)}
               onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void saveCapture() } }}
               placeholder={t('capture.notePlaceholder')}
             />
@@ -770,7 +915,10 @@ export function App({ surface }: { surface: ChromeSurface }) {
           <p className="shortcut">{t('capture.shortcut')}</p>
           {currentPageNotes.length > 0 ? (
             <section className="page-notes" aria-labelledby="page-notes-title">
-              <h2 id="page-notes-title">{t('capture.pageNotes', { count: currentPageNotes.length })}</h2>
+              <div className="page-notes-heading">
+                <h2 id="page-notes-title">{t('capture.pageNotes', { count: currentPageNotes.length })}</h2>
+                <button className="page-notes-copy" type="button" onClick={() => void copyPageNotes()}><Copy size={13} aria-hidden="true" />{t('capture.copyPageNotes')}</button>
+              </div>
               <ol>
                 {currentPageNotes.map((pageNote) => (
                   <li key={pageNote.id}>
