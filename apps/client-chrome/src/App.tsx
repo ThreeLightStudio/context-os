@@ -1,11 +1,11 @@
-import { ArrowLeft, CalendarDays, Check, Cloud, CloudOff, Copy, Link2, Play, RefreshCw, Search, Send, Settings, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowLeft, CalendarDays, Check, Cloud, CloudOff, Copy, Link2, LogIn, Play, RefreshCw, Search, Send, Settings, Sparkles, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getActiveTab, readPageContext, subscribeToActiveTab } from './chromeApi'
 import { getBrowserTimeZone, getLocalDate, normalizeBrainEndpointUrl, runDailySummary } from './brainCapture'
 import type { DailySummaryResult } from './brainCapture'
 import { DEFAULT_BRAIN_SERVER_URL } from './config'
-import { connectionLabel, connectWithConnectionString, disconnectContextServer } from './connection'
-import { CONNECTION_STRING_EXAMPLE } from './connectionString'
+import { connectionLabel, connectWithConnectionString, connectWithLogin, disconnectContextServer } from './connection'
+import { looksLikeConnectionString, parseServerAddress } from './connectionString'
 import { createMemoCapture, deleteRemoteCapture, listRemoteCaptures } from './contextCapture'
 import type { RemoteCapture } from './contextCapture'
 import { filterLinkedThoughtsForUrl, LinkedThoughtsLoader } from './linkedThoughts'
@@ -360,12 +360,42 @@ export function App({ surface }: { surface: ChromeSurface }) {
     }
   }
 
+  /** A server address alone: sign in at the server and let it issue the token. */
+  const signIn = async (input: string) => {
+    if (connectionChecking) return
+    setConnectionChecking(true)
+    setConnectionStatus(t('login.waiting'))
+    try {
+      const result = await connectWithLogin(input)
+      if (result.status === 'invalid') {
+        setConnectionStatus(t(`connection.invalid.${result.reason}`))
+        return
+      }
+      if (result.status === 'storage-error') {
+        setConnectionStatus(t('settings.connectionSaveError'))
+        return
+      }
+      if (result.status === 'login-failed') {
+        const message = t(`login.failed.${result.reason}`)
+        setConnectionStatus(result.detail ? `${message} (${result.detail})` : message)
+        return
+      }
+      setConnectionInput('')
+      setData(result.data)
+      setApiToken(result.apiToken)
+      setConnectionStatus(t('login.connected'))
+    } finally {
+      setConnectionChecking(false)
+    }
+  }
+
   const disconnect = async () => {
     try {
-      setData(await disconnectContextServer())
+      const result = await disconnectContextServer()
+      setData(result.data)
       setApiToken('')
       setConnectionInput('')
-      setConnectionStatus(t('connection.disconnected'))
+      setConnectionStatus(t(result.serverToken === 'revoked' ? 'connection.disconnectedRevoked' : result.serverToken === 'revoke-failed' ? 'connection.disconnectedRevokeFailed' : 'connection.disconnected'))
     } catch {
       setConnectionStatus(t('connection.disconnectError'))
     }
@@ -583,26 +613,36 @@ export function App({ surface }: { surface: ChromeSurface }) {
           <label className="capture-field settings-token-field">
             <span>{data.sync.endpointUrl && apiToken ? t('connection.replaceLabel') : t('connection.label')}</span>
             <input
-              type="password"
+              // An address is not secret; a line carrying a token is masked.
+              type={looksLikeConnectionString(connectionInput) ? 'password' : 'text'}
               value={connectionInput}
               disabled={connectionChecking}
               onChange={(event) => { setConnectionInput(event.target.value); setConnectionStatus('') }}
               onPaste={(event) => {
-                // Pasting is the whole gesture: connect without a second click.
-                const pasted = event.clipboardData.getData('text')
-                if (!pasted.trim()) return
+                const pasted = event.clipboardData.getData('text').trim()
+                if (!pasted) return
                 event.preventDefault()
-                setConnectionInput(pasted.trim())
-                void connect(pasted)
+                setConnectionInput(pasted)
+                setConnectionStatus('')
+                // A connection string connects as soon as it is pasted; an
+                // address waits for the sign-in button, which opens a window.
+                if (looksLikeConnectionString(pasted)) void connect(pasted)
               }}
-              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void connect(connectionInput) } }}
-              placeholder={CONNECTION_STRING_EXAMPLE}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                void (looksLikeConnectionString(connectionInput) ? connect(connectionInput) : signIn(connectionInput))
+              }}
+              placeholder="https://context.example.com"
+              inputMode="url"
               autoComplete="off"
               spellCheck={false}
             />
           </label>
           <p className="help-text">{t('connection.formatHelp')}</p>
-          {connectionInput.trim() ? <button className="secondary-button" type="button" disabled={connectionChecking} onClick={() => void connect(connectionInput)}>{connectionChecking ? <><RefreshCw size={17} className="spin" />{t('settings.connectionSaving')}</> : <><Cloud size={17} />{t('connection.connect')}</>}</button> : null}
+          {looksLikeConnectionString(connectionInput)
+            ? <button className="secondary-button" type="button" disabled={connectionChecking} onClick={() => void connect(connectionInput)}>{connectionChecking ? <><RefreshCw size={17} className="spin" />{t('settings.connectionSaving')}</> : <><Cloud size={17} />{t('connection.connect')}</>}</button>
+            : <button className="secondary-button" type="button" disabled={connectionChecking || !parseServerAddress(connectionInput).ok} onClick={() => void signIn(connectionInput)}>{connectionChecking ? <><RefreshCw size={17} className="spin" />{t('login.waiting')}</> : <><LogIn size={17} />{t('login.button')}</>}</button>}
           {connectionStatus ? <p className="connection-status" role="status">{connectionStatus}</p> : null}
           {data.sync.endpointUrl || apiToken ? <button className="danger-button" type="button" onClick={() => void disconnect()}>{t('connection.disconnect')}</button> : null}
           <div className="settings-divider" />

@@ -1,8 +1,10 @@
+import { loginWithAccess, revokeLoginToken } from './accessLogin'
+import type { AccessLoginDeps, AccessLoginFailure } from './accessLogin'
 import { checkContextServerConnection } from './contextCapture'
 import type { ContextServerConnectionResult } from './contextCapture'
-import { parseConnectionString } from './connectionString'
+import { parseConnectionString, parseServerAddress } from './connectionString'
 import type { ConnectionStringError } from './connectionString'
-import { inferMode, updateStoredSettings } from './storage'
+import { inferMode, loadApiTokenSource, loadStoredSettings, saveApiTokenSource, updateStoredSettings } from './storage'
 import type { AppData } from './types'
 
 export type ConnectResult =
@@ -34,17 +36,64 @@ export async function connectWithConnectionString(input: string): Promise<Connec
   } catch {
     return { status: 'storage-error' }
   }
+  // A pasted token may also be in use elsewhere; never revoke it on disconnect.
+  await saveApiTokenSource('manual').catch(() => {})
   const check = await checkContextServerConnection({ endpointUrl: parsed.endpointUrl, apiToken: parsed.apiToken })
   return { status: 'saved', data: stored.data, apiToken: stored.apiToken, check }
 }
 
-/** Forgets the server and its token. Memos and the outbox stay on this device. */
-export async function disconnectContextServer(): Promise<AppData> {
+export type LoginConnectResult =
+  | { status: 'invalid'; reason: ConnectionStringError }
+  | { status: 'login-failed'; reason: AccessLoginFailure; detail?: string }
+  | { status: 'storage-error' }
+  | { status: 'saved'; data: AppData; apiToken: string }
+
+/**
+ * Connects by signing in at the server (Cloudflare Access). The token the
+ * server issues is stored exactly like a pasted one.
+ */
+export async function connectWithLogin(input: string, deps: AccessLoginDeps = {}): Promise<LoginConnectResult> {
+  const parsed = parseServerAddress(input)
+  if (!parsed.ok) return { status: 'invalid', reason: parsed.reason }
+  const login = await loginWithAccess(parsed.endpointUrl, deps)
+  if (!login.ok) return { status: 'login-failed', reason: login.reason, ...(login.detail ? { detail: login.detail } : {}) }
+  try {
+    const stored = await updateStoredSettings((current) => ({
+      ...current,
+      sync: { ...current.sync, mode: inferMode(parsed.endpointUrl), endpointUrl: parsed.endpointUrl }
+    }), { apiToken: login.apiToken })
+    await saveApiTokenSource('login')
+    return { status: 'saved', data: stored.data, apiToken: stored.apiToken }
+  } catch {
+    // The token could not be kept, so do not leave it valid on the server.
+    await revokeLoginToken(parsed.endpointUrl, login.apiToken, deps.fetchImpl)
+    return { status: 'storage-error' }
+  }
+}
+
+export type DisconnectResult = {
+  data: AppData
+  /** `revoked`: the sign-in token no longer works on the server. `kept`: nothing was asked of the server. */
+  serverToken: 'revoked' | 'revoke-failed' | 'kept'
+}
+
+/**
+ * Forgets the server and its token. Memos and the outbox stay on this device.
+ * A token this extension obtained by signing in is also revoked on the
+ * server; a pasted token is left alone because other clients may share it.
+ */
+export async function disconnectContextServer(fetchImpl: typeof fetch = fetch): Promise<DisconnectResult> {
+  const before = await loadStoredSettings()
+  let serverToken: DisconnectResult['serverToken'] = 'kept'
+  if (before.data.sync.endpointUrl && before.apiToken && await loadApiTokenSource() === 'login') {
+    serverToken = await revokeLoginToken(before.data.sync.endpointUrl, before.apiToken, fetchImpl) ? 'revoked' : 'revoke-failed'
+  }
   const stored = await updateStoredSettings((current) => ({
     ...current,
     sync: { ...current.sync, mode: 'local', endpointUrl: '' }
   }), { apiToken: '' })
-  return stored.data
+  await saveApiTokenSource('manual').catch(() => {})
+  return { data: stored.data, serverToken }
 }
 
 /** The server's host, safe to show: it never includes the token. */

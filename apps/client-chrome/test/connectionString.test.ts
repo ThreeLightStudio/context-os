@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseConnectionString } from '../src/connectionString'
+import { looksLikeConnectionString, parseConnectionString, parseServerAddress } from '../src/connectionString'
 
 // A well-formed placeholder: "ctx_" followed by 43 base64url characters.
 const TOKEN = `ctx_${'A'.repeat(43)}`
@@ -38,5 +38,30 @@ describe('parseConnectionString', () => {
     [`https://context.example.com#Bearer${TOKEN}`, 'invalid-token']
   ])('rejects %j as %s', (input, reason) => {
     expect(parseConnectionString(input)).toEqual({ ok: false, reason })
+  })
+})
+
+describe('parseServerAddress', () => {
+  it('reads a server address on its own', () => {
+    expect(parseServerAddress(' https://context.example.com/ ')).toEqual({ ok: true, endpointUrl: 'https://context.example.com' })
+    expect(parseServerAddress('http://127.0.0.1:17001')).toEqual({ ok: true, endpointUrl: 'http://127.0.0.1:17001' })
+    expect(parseServerAddress('https://gateway.example.com/context/')).toEqual({ ok: true, endpointUrl: 'https://gateway.example.com/context' })
+  })
+
+  it.each([
+    ['', 'empty'],
+    ['context.example.com', 'invalid-address'],
+    ['ftp://context.example.com', 'unsupported-protocol'],
+    ['https://user:pw@context.example.com', 'address-has-credentials'],
+    ['https://context.example.com/?a=1', 'address-has-query'],
+    ['https://context.example.com/ extra', 'whitespace'],
+    [`https://context.example.com#${TOKEN}`, 'too-many-separators']
+  ])('rejects %j as %s', (input, reason) => {
+    expect(parseServerAddress(input)).toEqual({ ok: false, reason })
+  })
+
+  it('tells an address from a connection string by the #', () => {
+    expect(looksLikeConnectionString('https://context.example.com')).toBe(false)
+    expect(looksLikeConnectionString(`https://context.example.com#${TOKEN}`)).toBe(true)
   })
 })

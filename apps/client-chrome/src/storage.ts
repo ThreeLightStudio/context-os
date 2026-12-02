@@ -8,6 +8,8 @@ const API_TOKEN_STORAGE_KEY = 'contextShelf:api-token:v1'
 const BRAIN_API_TOKEN_STORAGE_KEY = 'contextShelf:brain-api-token:v1'
 const LOCALE_PREFERENCE_STORAGE_KEY = 'contextShelf:locale-preference:v1'
 const SYNC_STATE_STORAGE_KEY = 'contextShelf:sync-state:v1'
+/** How the stored API token was obtained; decides whether disconnecting may revoke it on the server. */
+const API_TOKEN_SOURCE_STORAGE_KEY = 'contextShelf:api-token-source:v1'
 /** The stored value as it was before the v4 migration (projects, sessions, license included). */
 const LEGACY_BACKUP_STORAGE_KEY = 'contextShelf:legacy-backup:v3'
 const DATA_LOCK_NAME = 'contextShelf:data'
@@ -196,6 +198,25 @@ export async function updateAppData(mutate: (current: AppData) => AppData): Prom
 }
 
 export type StoredTokenUpdate = { apiToken?: string; brainApiToken?: string }
+
+/** `login`: issued to this extension by signing in. `manual`: pasted, possibly shared with other clients. */
+export type ApiTokenSource = 'login' | 'manual'
+
+export async function loadApiTokenSource(): Promise<ApiTokenSource> {
+  const value = hasChromeStorage()
+    ? (await readChromeStorage([API_TOKEN_SOURCE_STORAGE_KEY]))[API_TOKEN_SOURCE_STORAGE_KEY]
+    : readLocalStorage(API_TOKEN_SOURCE_STORAGE_KEY)
+  // Unknown means the token was entered by hand in an earlier version.
+  return value === 'login' ? 'login' : 'manual'
+}
+
+export async function saveApiTokenSource(source: ApiTokenSource): Promise<void> {
+  if (hasChromeStorage()) {
+    await writeChromeStorage({ [API_TOKEN_SOURCE_STORAGE_KEY]: source })
+    return
+  }
+  writeLocalStorage({ [API_TOKEN_SOURCE_STORAGE_KEY]: source })
+}
 
 /** Like updateAppData, but writes changed tokens in the same storage write. */
 export async function updateStoredSettings(mutate: (current: AppData) => AppData, tokens: StoredTokenUpdate = {}): Promise<StoredSettings> {

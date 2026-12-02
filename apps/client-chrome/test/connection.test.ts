@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { connectionLabel, connectWithConnectionString, disconnectContextServer } from '../src/connection'
+import { connectionLabel, connectWithConnectionString, connectWithLogin, disconnectContextServer } from '../src/connection'
 import { loadStoredSettings, normalizeData } from '../src/storage'
 import type { AppData, CaptureOutboxItem, PageMemo } from '../src/types'
 
 const DATA_KEY = 'contextShelf:v1'
 const TOKEN_KEY = 'contextShelf:api-token:v1'
 const BRAIN_TOKEN_KEY = 'contextShelf:brain-api-token:v1'
+const SOURCE_KEY = 'contextShelf:api-token-source:v1'
 const TOKEN = `ctx_${'A'.repeat(43)}`
 const OTHER_TOKEN = `ctx_${'B'.repeat(43)}`
 
@@ -152,14 +153,80 @@ describe('an installation connected before connection strings existed', () => {
 describe('disconnecting', () => {
   it('forgets the server and token but keeps memos, the outbox, and the Brain token', async () => {
     const storage = stubStorage({ [DATA_KEY]: connectedData(), [TOKEN_KEY]: OTHER_TOKEN, [BRAIN_TOKEN_KEY]: 'brain_keep' })
+    const fetchMock = stubServer(() => new Response(null, { status: 204 }))
 
-    const data = await disconnectContextServer()
+    const result = await disconnectContextServer()
 
-    expect(data.sync).toMatchObject({ mode: 'local', endpointUrl: '' })
+    expect(result.data.sync).toMatchObject({ mode: 'local', endpointUrl: '' })
     expect(storage.values[TOKEN_KEY]).toBe('')
     expect(storage.values[BRAIN_TOKEN_KEY]).toBe('brain_keep')
     expect(storage.data().memos).toEqual([memo])
     expect(storage.data().sync.outbox).toEqual([queued])
+    // A pasted (or pre-existing) token may be shared with other clients: the server is not asked to revoke it.
+    expect(result.serverToken).toBe('kept')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('revokes a token obtained by signing in, and still disconnects when the server cannot be reached', async () => {
+    const storage = stubStorage({ [DATA_KEY]: connectedData(), [TOKEN_KEY]: OTHER_TOKEN, [SOURCE_KEY]: 'login' })
+    const fetchMock = stubServer(() => new Response(null, { status: 204 }))
+
+    const result = await disconnectContextServer()
+
+    expect(result.serverToken).toBe('revoked')
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toBe('https://old.example.workers.dev/v1/tokens/current')
+    expect(init?.method).toBe('DELETE')
+    expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${OTHER_TOKEN}`)
+    expect(storage.values[TOKEN_KEY]).toBe('')
+    expect(storage.values[SOURCE_KEY]).toBe('manual')
+
+    const offline = stubStorage({ [DATA_KEY]: connectedData(), [TOKEN_KEY]: OTHER_TOKEN, [SOURCE_KEY]: 'login' })
+    stubServer(() => { throw new TypeError('Failed to fetch') })
+    const failed = await disconnectContextServer()
+    expect(failed.serverToken).toBe('revoke-failed')
+    expect(offline.values[TOKEN_KEY]).toBe('')
+    expect(offline.data().sync.endpointUrl).toBe('')
+  })
+})
+
+describe('connecting by signing in', () => {
+  const REDIRECT = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/connect'
+  const deps = (launchWebAuthFlow: (url: string) => Promise<string | undefined>) => ({ getRedirectUrl: () => REDIRECT, launchWebAuthFlow })
+  const approve = async (url: string) => `${REDIRECT}?code=${'c'.repeat(43)}&state=${new URL(url).searchParams.get('state')}`
+
+  it('stores the issued token like a pasted one and remembers it came from sign-in', async () => {
+    const storage = stubStorage({ [DATA_KEY]: { ...connectedData(), sync: { ...connectedData().sync, endpointUrl: '', mode: 'local' } } })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/v1/connect')
+      ? new Response(JSON.stringify({ login: { path: '/connect' } }))
+      : new Response(JSON.stringify({ token: TOKEN, tokenId: 'id', name: 'access:owner@example.com' }), { status: 201 })))
+
+    const result = await connectWithLogin('https://context.example.com/', deps(approve))
+
+    expect(result).toMatchObject({ status: 'saved', apiToken: TOKEN })
+    expect(storage.data().sync).toMatchObject({ mode: 'cloudflare', endpointUrl: 'https://context.example.com' })
+    expect(storage.values[TOKEN_KEY]).toBe(TOKEN)
+    expect(storage.values[SOURCE_KEY]).toBe('login')
+    expect(storage.data().sync.outbox).toEqual([queued])
+  })
+
+  it('stores nothing when the address is malformed or the sign-in fails', async () => {
+    const storage = stubStorage({ [DATA_KEY]: connectedData(), [TOKEN_KEY]: OTHER_TOKEN })
+    const fetchMock = stubServer(() => new Response(JSON.stringify({ error: 'not found' }), { status: 404 }))
+
+    await expect(connectWithLogin('context.example.com', deps(approve))).resolves.toEqual({ status: 'invalid', reason: 'invalid-address' })
+    expect(fetchMock).not.toHaveBeenCalled()
+    await expect(connectWithLogin('https://context.example.com', deps(approve))).resolves.toEqual({ status: 'login-failed', reason: 'not-configured' })
+
+    expect(storage.writes).toEqual([])
+    expect(storage.values[TOKEN_KEY]).toBe(OTHER_TOKEN)
+  })
+
+  it('a later pasted connection string marks the token as not revocable by this extension', async () => {
+    const storage = stubStorage({ [SOURCE_KEY]: 'login' })
+    stubServer(() => new Response('{}'))
+    await connectWithConnectionString(`https://context.example.com#${TOKEN}`)
+    expect(storage.values[SOURCE_KEY]).toBe('manual')
   })
 })
 
