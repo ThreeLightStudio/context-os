@@ -8,6 +8,8 @@ const STORAGE_KEY = 'contextShelf:v1'
 const API_TOKEN_STORAGE_KEY = 'contextShelf:api-token:v1'
 const BRAIN_API_TOKEN_STORAGE_KEY = 'contextShelf:brain-api-token:v1'
 const LOCALE_PREFERENCE_STORAGE_KEY = 'contextShelf:locale-preference:v1'
+const SYNC_STATE_STORAGE_KEY = 'contextShelf:sync-state:v1'
+const DATA_LOCK_NAME = 'contextShelf:data'
 
 export class StorageAccessError extends Error {
   constructor(operation: 'read' | 'write') {
@@ -193,6 +195,92 @@ export async function saveStoredSettings(settings: StoredSettings): Promise<void
     [BRAIN_API_TOKEN_STORAGE_KEY]: values[BRAIN_API_TOKEN_STORAGE_KEY]
   })
 }
+
+let inProcessDataQueue: Promise<unknown> = Promise.resolve()
+
+/**
+ * Serializes read-modify-write cycles on the stored app data. The side panel,
+ * options page and service worker share one origin, so a Web Lock keeps one
+ * surface from overwriting a memo or outbox change another surface just made.
+ */
+async function withDataLock<T>(action: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+    return await navigator.locks.request(DATA_LOCK_NAME, action) as T
+  }
+  const run = inProcessDataQueue.then(action, action)
+  inProcessDataQueue = run.catch(() => {})
+  return await run
+}
+
+/** Applies a change to the freshly loaded app data instead of a stale in-memory copy. */
+export async function updateAppData(mutate: (current: AppData) => AppData): Promise<AppData> {
+  return await withDataLock(async () => {
+    const current = (await loadStoredSettings()).data
+    const next = mutate(current)
+    if (next !== current) await saveAppData(next)
+    return next
+  })
+}
+
+export type StoredTokenUpdate = { apiToken?: string; brainApiToken?: string }
+
+/** Like updateAppData, but writes changed tokens in the same storage write. */
+export async function updateStoredSettings(mutate: (current: AppData) => AppData, tokens: StoredTokenUpdate = {}): Promise<StoredSettings> {
+  return await withDataLock(async () => {
+    const current = await loadStoredSettings()
+    const next: StoredSettings = {
+      data: mutate(current.data),
+      apiToken: (tokens.apiToken ?? current.apiToken).trim(),
+      brainApiToken: (tokens.brainApiToken ?? current.brainApiToken).trim()
+    }
+    await saveStoredSettings(next)
+    return next
+  })
+}
+
+export type OutboxSyncState = {
+  failureCount: number
+  nextAttemptAt: number
+  lastError?: string
+}
+
+export const EMPTY_OUTBOX_SYNC_STATE: OutboxSyncState = { failureCount: 0, nextAttemptAt: 0 }
+
+export async function loadOutboxSyncState(): Promise<OutboxSyncState> {
+  const raw = hasChromeStorage()
+    ? (await readChromeStorage([SYNC_STATE_STORAGE_KEY]))[SYNC_STATE_STORAGE_KEY]
+    : parseJson(readLocalStorage(SYNC_STATE_STORAGE_KEY))
+  if (!raw || typeof raw !== 'object') return EMPTY_OUTBOX_SYNC_STATE
+  const value = raw as Partial<OutboxSyncState>
+  return {
+    failureCount: Number.isInteger(value.failureCount) && Number(value.failureCount) > 0 ? Number(value.failureCount) : 0,
+    nextAttemptAt: typeof value.nextAttemptAt === 'number' && Number.isFinite(value.nextAttemptAt) ? value.nextAttemptAt : 0,
+    ...(typeof value.lastError === 'string' ? { lastError: value.lastError } : {})
+  }
+}
+
+export async function saveOutboxSyncState(state: OutboxSyncState): Promise<void> {
+  if (hasChromeStorage()) {
+    await writeChromeStorage({ [SYNC_STATE_STORAGE_KEY]: state })
+    return
+  }
+  writeLocalStorage({ [SYNC_STATE_STORAGE_KEY]: JSON.stringify(state) })
+}
+
+function parseJson(value: string | null): unknown {
+  if (!value) return undefined
+  try {
+    return JSON.parse(value)
+  } catch {
+    return undefined
+  }
+}
+
+export const STORED_DATA_KEYS = {
+  data: STORAGE_KEY,
+  apiToken: API_TOKEN_STORAGE_KEY,
+  syncState: SYNC_STATE_STORAGE_KEY
+} as const
 
 export function subscribeToStoredSettingsChanges(listener: () => void): () => void {
   if (typeof chrome === 'undefined' || !chrome.storage?.onChanged) return () => {}

@@ -22,7 +22,7 @@ pnpm install
 pnpm --filter context-shelf build
 ```
 
-Chrome의 `chrome://extensions`에서 개발자 모드를 켜고 `apps/client-chrome/dist`를 압축 해제된 확장 프로그램으로 로드합니다. 표시된 확장 ID를 복사합니다.
+Chrome의 `chrome://extensions`에서 개발자 모드를 켜고 `apps/client-chrome/dist`를 압축 해제된 확장 프로그램으로 로드합니다. 확장 ID는 manifest의 공개 `key`로 고정되어 있어 어느 경로에서 로드해도 `khnemlddgmpikkldkjnicigkfgpfmakb`입니다.
 
 ### 2) 로컬 Worker/D1 준비
 
@@ -31,10 +31,14 @@ cd apps/server-context
 cp wrangler.jsonc.example wrangler.jsonc
 ```
 
-`.dev.vars` 파일을 만들고 복사한 ID를 정확히 입력합니다.
+`.dev.vars.example`을 `.dev.vars`로 복사합니다. 고정된 확장 origin이 이미 들어 있습니다.
+
+```sh
+cp .dev.vars.example .dev.vars
+```
 
 ```dotenv
-ALLOWED_ORIGINS=chrome-extension://<extension-id>
+ALLOWED_ORIGINS=chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb
 ```
 
 이 파일과 `wrangler.jsonc`에는 개인 설정이 들어갈 수 있으므로 Git에 추가하지 않습니다.
@@ -91,7 +95,7 @@ pnpm exec wrangler d1 create db-context
 
 - `name`: `server-context`
 - `d1_databases[0].database_id`: 방금 생성한 D1 ID
-- `vars.ALLOWED_ORIGINS`: `chrome-extension://<extension-id>`
+- `vars.ALLOWED_ORIGINS`: `chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb` (example 파일에 이미 들어 있는 고정 확장 origin)
 - 세 `ratelimits[*].namespace_id`: 계정에서 겹치지 않는 고유 namespace ID 세 개. POST, GET, DELETE에 각각 다른 값을 사용합니다.
 
 `database_id`와 rate-limit namespace ID가 placeholder가 아닌지, `ALLOWED_ORIGINS`가 실제 확장 ID와 정확히 일치하는지 다시 확인합니다.
@@ -126,7 +130,7 @@ pnpm --filter server-brain build
 pnpm --filter server-brain start
 ```
 
-`.env`의 `CONTEXT_SERVER_URL`과 `CONTEXT_SERVER_TOKEN`에는 위에서 선택한 로컬 또는 Cloudflare Context Server를 넣습니다. Chrome 확장 요청을 허용하려면 `BRAIN_ALLOWED_ORIGINS=chrome-extension://<extension-id>`도 설정합니다.
+`.env`의 `CONTEXT_SERVER_URL`과 `CONTEXT_SERVER_TOKEN`에는 위에서 선택한 로컬 또는 Cloudflare Context Server를 넣습니다. Chrome 확장 요청을 허용하려면 `BRAIN_ALLOWED_ORIGINS=chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb`도 설정합니다.
 
 ## 운영 안전 수칙
 

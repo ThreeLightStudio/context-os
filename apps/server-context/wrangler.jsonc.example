@@ -4,7 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-07-24",
   "vars": {
-    "ALLOWED_ORIGINS": ""
+    "ALLOWED_ORIGINS": "chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb"
   },
   "d1_databases": [
     {

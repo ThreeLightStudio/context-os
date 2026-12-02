@@ -92,6 +92,6 @@ export type AppData = {
   sync: SyncState
 }
 
-export type ChromeSurface = 'sidepanel' | 'popup' | 'options'
+export type ChromeSurface = 'sidepanel' | 'options'
 
 export type AppView = 'side' | 'save' | 'resume' | 'memory' | 'library' | 'license'

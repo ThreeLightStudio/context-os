@@ -43,7 +43,7 @@ This runs the Worker at the address Wrangler prints and creates a local D1 datab
 
 The token command prints the raw token once. Keep it outside the repository and use it in the API example below. Run it once per local database; repeated runs create additional tokens.
 
-For local Chrome extension testing, create a `.dev.vars` file with an exact origin such as `ALLOWED_ORIGINS=chrome-extension://<extension-id>`. `.dev.vars` is ignored by Git. Native clients and command-line requests do not send an `Origin` header and do not need this setting.
+For local Chrome extension testing, copy `.dev.vars.example` to `.dev.vars`. It allows the Context Shelf origin `chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb`; the extension ID is pinned by the public `key` in `apps/client-chrome/public/manifest.json`, so it is the same for every unpacked install. `.dev.vars` is ignored by Git. Native clients and command-line requests do not send an `Origin` header and do not need this setting.
 
 ## API
 
@@ -76,7 +76,7 @@ Authorization: Bearer ctx_<token>
 
 Tokens are stored only as SHA-256 hashes in D1. `POST` requires the `write` scope, `GET` requires `read`, and `DELETE` requires `delete`. A `401` means the token is missing, invalid, or revoked; `403` means the token does not have the required scope. Record responses are marked `Cache-Control: no-store`.
 
-The browser allow-list is configured with the comma-separated `ALLOWED_ORIGINS` variable. Register exact Chrome extension origins such as `chrome-extension://<extension-id>`; native clients do not need a CORS origin.
+The browser allow-list is configured with the comma-separated `ALLOWED_ORIGINS` variable. Register exact Chrome extension origins; Context Shelf's pinned origin is `chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb`; native clients do not need a CORS origin.
 
 ## Manage device tokens
 
@@ -103,7 +103,7 @@ The production resources are named `server-context` (Worker) and `db-context`
 1. Authenticate once: `pnpm exec wrangler login`.
 2. Create the D1 database: `pnpm exec wrangler d1 create db-context`.
 3. Copy the returned `database_id` into `wrangler.jsonc` (replace the all-zero placeholder) and set its Worker name to `server-context`.
-4. Set `ALLOWED_ORIGINS` to the exact production browser origins.
+4. Set `ALLOWED_ORIGINS` to the exact production browser origins (`chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb` for Context Shelf; `wrangler.jsonc.example` already carries it).
 5. Confirm the three Rate Limit namespace IDs in `wrangler.jsonc` are available in the account.
 6. Apply production migrations: `pnpm db:migrate:remote`.
 7. Create at least one remote token with `pnpm token:create -- --remote ...`.

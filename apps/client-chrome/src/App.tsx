@@ -9,7 +9,9 @@ import type { RemoteCapture } from './contextCapture'
 import { filterLinkedThoughtsForUrl, LinkedThoughtsLoader } from './linkedThoughts'
 import { createI18n, resolveLocale } from './i18n'
 import type { LocalePreference } from './i18n'
-import { loadLocalePreference, loadStoredSettings, saveAppData, saveLocalePreference, saveStoredSettings, subscribeToLocalePreferenceChanges, subscribeToStoredSettingsChanges } from './storage'
+import { flushOutbox } from './outboxSync'
+import { closeSidePanelOnToggle } from './sidePanelToggle'
+import { loadLocalePreference, loadStoredSettings, saveLocalePreference, subscribeToLocalePreferenceChanges, subscribeToStoredSettingsChanges, updateAppData, updateStoredSettings } from './storage'
 import { copyTextToClipboard, filterThoughtsForCopy, formatThoughtsForClipboard, getThoughtCopyRange } from './thoughtExport'
 import type { AppData, CaptureOutboxItem, ChromeSurface, DeploymentMode, SavedTab, UrlMemory } from './types'
 import type { ThoughtCopyRange } from './thoughtExport'
@@ -142,10 +144,13 @@ export function App({ surface }: { surface: ChromeSurface }) {
     }
   }, [refreshStoredSettings])
 
-  const persist = useCallback(async (next: AppData) => {
-    await saveAppData(next)
+  const update = useCallback(async (mutate: (current: AppData) => AppData) => {
+    const next = await updateAppData(mutate)
     setData(next)
+    return next
   }, [])
+
+  useEffect(() => surface === 'sidepanel' ? closeSidePanelOnToggle() : undefined, [surface])
 
   const linkedEndpointUrl = data?.sync.endpointUrl ?? ''
 
@@ -167,6 +172,40 @@ export function App({ surface }: { surface: ChromeSurface }) {
     }
     linkedThoughtsLoader.invalidate(url)
   }, [activeTab?.url, linkedThoughtsLoader, loadLinkedThoughts])
+
+  const syncPending = useCallback(async (reason: 'save' | 'manual' | 'background') => {
+    let result
+    try {
+      result = await flushOutbox({ force: true })
+    } catch {
+      if (reason !== 'background') setStatus(t('capture.pendingStateSaveError'))
+      return
+    }
+    try {
+      setData((await loadStoredSettings()).data)
+    } catch {
+      // The storage listener refreshes the view once storage is readable again.
+    }
+    if (result.status === 'flushed' && result.sentCaptureIds.length > 0) {
+      linkedThoughtsLoader.reset()
+      const currentUrl = activeTabUrlRef.current
+      if (currentUrl) linkedThoughtsLoader.load(currentUrl, loadLinkedThoughts, setLinkedThoughts)
+    }
+    if (reason === 'background') return
+    if (result.status === 'not-configured') setStatus(t('capture.savedLocally'))
+    else if (result.status === 'flushed' && result.lastError) setStatus(t('capture.queued', { error: result.lastError }))
+    else if (result.status === 'flushed' && result.pending === 0) setStatus(reason === 'manual' ? t('settings.retryAll') : t('capture.remoteSaved'))
+    else setStatus(t('capture.savedPending'))
+  }, [linkedThoughtsLoader, loadLinkedThoughts, t])
+
+  useEffect(() => {
+    if (storageLoadState !== 'ready') return
+    // Catch up when a surface opens and whenever the network comes back.
+    void syncPending('background')
+    const onOnline = () => { void syncPending('background') }
+    window.addEventListener('online', onOnline)
+    return () => window.removeEventListener('online', onOnline)
+  }, [storageLoadState, syncPending])
 
   const saveCapture = useCallback(async () => {
     if (!data || !activeTab) {
@@ -204,43 +243,21 @@ export function App({ surface }: { surface: ChromeSurface }) {
       return
     }
 
-    const saved: AppData = {
-      ...data,
-      memories: [memory, ...data.memories],
-      sync: { ...data.sync, outbox: [outboxItem, ...data.sync.outbox] }
-    }
     try {
-      await persist(saved)
+      await update((current) => ({
+        ...current,
+        memories: [memory, ...current.memories],
+        sync: { ...current.sync, outbox: [outboxItem, ...current.sync.outbox] }
+      }))
     } catch {
       setStatus(t('capture.saveError'))
       return
     }
+    // The memo is safe on this device from here on; sending is best effort.
     setNote('')
-
-    if (!saved.sync.endpointUrl || !apiToken) {
-      setStatus(t('capture.savedLocally'))
-      return
-    }
-
-    const result = await postCapture({ endpointUrl: saved.sync.endpointUrl, apiToken }, outboxItem.capture)
-    if (result.ok) refreshLinkedThoughtsForUrl(outboxItem.capture.data.context?.browser?.url)
-    const next: AppData = {
-      ...saved,
-      sync: {
-        ...saved.sync,
-        outbox: result.ok
-          ? saved.sync.outbox.filter((item) => item.capture.id !== outboxItem.capture.id)
-          : saved.sync.outbox.map((item) => item.capture.id === outboxItem.capture.id ? { ...item, lastError: result.error } : item)
-      }
-    }
-    try {
-      await persist(next)
-    } catch {
-      setStatus(result.ok ? t('capture.remoteStateSaveError') : t('capture.outboxStateSaveError'))
-      return
-    }
-    setStatus(result.ok ? t('capture.remoteSaved') : t('capture.queued', { error: result.error }))
-  }, [activeTab, apiToken, data, note, persist, refreshLinkedThoughtsForUrl, t])
+    setStatus(t('capture.savedLocally'))
+    await syncPending('save')
+  }, [activeTab, data, note, syncPending, t, update])
 
   const selectDeploymentMode = (mode: DeploymentMode) => {
     if (mode === deploymentMode) return
@@ -292,7 +309,7 @@ export function App({ surface }: { surface: ChromeSurface }) {
   const updateDeveloperMode = async (developerMode: boolean) => {
     if (!data) return
     try {
-      await persist({ ...data, sync: { ...data.sync, developerMode } })
+      await update((current) => ({ ...current, sync: { ...current.sync, developerMode } }))
     } catch {
       setStatus(t('settings.developerModeSaveError'))
     }
@@ -300,12 +317,11 @@ export function App({ surface }: { surface: ChromeSurface }) {
 
   const startLocalMode = async () => {
     if (!data) return
-    const next: AppData = {
-      ...data,
-      sync: { ...data.sync, mode: 'local', setupComplete: true, endpointUrl: '' }
-    }
     try {
-      await saveStoredSettings({ data: next, apiToken: '', brainApiToken })
+      const { data: next } = await updateStoredSettings((current) => ({
+        ...current,
+        sync: { ...current.sync, mode: 'local', setupComplete: true, endpointUrl: '' }
+      }), { apiToken: '' })
       setData(next)
       setDeploymentMode('local')
       setEndpoint('')
@@ -334,11 +350,10 @@ export function App({ surface }: { surface: ChromeSurface }) {
       }
       const brainEndpointUrl = brainEndpoint.trim() ? normalizeBrainEndpointUrl(brainEndpoint) : DEFAULT_BRAIN_SERVER_URL
       const nextBrainApiToken = brainTokenInput.trim() || brainApiToken
-      const next: AppData = {
-        ...data,
-        sync: { ...data.sync, mode: deploymentMode, setupComplete: true, endpointUrl, brainEndpointUrl }
-      }
-      await saveStoredSettings({ data: next, apiToken: nextApiToken, brainApiToken: nextBrainApiToken })
+      const { data: next } = await updateStoredSettings((current) => ({
+        ...current,
+        sync: { ...current.sync, mode: deploymentMode, setupComplete: true, endpointUrl, brainEndpointUrl }
+      }), { apiToken: nextApiToken, brainApiToken: nextBrainApiToken })
       setData(next)
       setApiToken(nextApiToken)
       setTokenInput('')
@@ -372,11 +387,10 @@ export function App({ surface }: { surface: ChromeSurface }) {
 
     try {
       const endpointUrl = normalizeEndpointUrl(endpoint)
-      const next: AppData = {
-        ...data,
-        sync: { ...data.sync, mode: deploymentMode, setupComplete: true, endpointUrl }
-      }
-      await saveStoredSettings({ data: next, apiToken: nextApiToken, brainApiToken })
+      const { data: next } = await updateStoredSettings((current) => ({
+        ...current,
+        sync: { ...current.sync, mode: deploymentMode, setupComplete: true, endpointUrl }
+      }), { apiToken: nextApiToken })
       setData(next)
       setEndpoint(endpointUrl)
       setApiToken(nextApiToken)
@@ -394,7 +408,7 @@ export function App({ surface }: { surface: ChromeSurface }) {
   const clearApiToken = async () => {
     if (!data) return
     try {
-      await saveStoredSettings({ data, apiToken: '', brainApiToken })
+      await updateStoredSettings((current) => current, { apiToken: '' })
       setApiToken('')
       setTokenInput('')
       setConnectionStatus('')
@@ -407,7 +421,7 @@ export function App({ surface }: { surface: ChromeSurface }) {
   const clearBrainApiToken = async () => {
     if (!data) return
     try {
-      await saveStoredSettings({ data, apiToken, brainApiToken: '' })
+      await updateStoredSettings((current) => current, { brainApiToken: '' })
       setBrainApiToken('')
       setBrainTokenInput('')
       setStatus(t('settings.brainTokenDeleted'))
@@ -416,33 +430,7 @@ export function App({ surface }: { surface: ChromeSurface }) {
     }
   }
 
-  const retryPending = async () => {
-    if (!data?.sync.endpointUrl || !apiToken || data.sync.outbox.length === 0) return
-    const config = { endpointUrl: data.sync.endpointUrl, apiToken }
-    const results = await Promise.all(data.sync.outbox.map(async (item) => ({ item, result: await postCapture(config, item.capture) })))
-    const succeeded = new Set(results.filter(({ result }) => result.ok).map(({ item }) => item.capture.id))
-    const failed = new Map(results.filter(({ result }) => !result.ok).map(({ item, result }) => [item.capture.id, result.ok ? '' : result.error]))
-    for (const { item, result } of results) {
-      if (result.ok) refreshLinkedThoughtsForUrl(item.capture.data.context?.browser?.url)
-    }
-    try {
-      await persist({
-        ...data,
-        sync: {
-          ...data.sync,
-          outbox: data.sync.outbox
-            .filter((item) => !succeeded.has(item.capture.id))
-            .map((item) => failed.has(item.capture.id) ? { ...item, lastError: failed.get(item.capture.id) } : item)
-        }
-      })
-    } catch {
-      setStatus(t('capture.pendingStateSaveError'))
-      return
-    }
-    setStatus(succeeded.size === results.length
-      ? t('settings.retryAll')
-      : t('settings.retrySome', { sent: succeeded.size, pending: results.length - succeeded.size }))
-  }
+  const retryPending = () => syncPending('manual')
 
   const loadThoughts = useCallback(async () => {
     if (!data?.sync.endpointUrl || !apiToken) {
@@ -606,7 +594,7 @@ export function App({ surface }: { surface: ChromeSurface }) {
   )
 
   return (
-    <main className={`capture-shell ${surface === 'popup' ? 'is-popup' : ''}`}>
+    <main className="capture-shell">
       {screen === 'setup' ? (
         <section className="capture-card setup-card" aria-labelledby="setup-title">
           <header className="capture-header">

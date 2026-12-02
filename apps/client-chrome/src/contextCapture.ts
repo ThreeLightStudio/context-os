@@ -90,13 +90,29 @@ export async function checkContextServerConnection(config: ContextServerConfig):
   }
 }
 
-export async function postCapture(config: ContextServerConfig, capture: ContextCapture): Promise<{ ok: true } | { ok: false; error: string }> {
+export type PostCaptureResult =
+  | { ok: true }
+  /**
+   * `retryLater` is true when the failure says nothing about this capture
+   * (server down, offline, rate limited, token rejected), so later captures
+   * would fail the same way.
+   */
+  | { ok: false; error: string; status?: number; retryLater: boolean }
+
+export async function postCapture(config: ContextServerConfig, capture: ContextCapture, options: { signal?: AbortSignal } = {}): Promise<PostCaptureResult> {
+  let endpointUrl: string
+  let apiToken: string
   try {
-    const { endpointUrl, apiToken } = getServerConfig(config)
+    ({ endpointUrl, apiToken } = getServerConfig(config))
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : 'Context Server is not configured.', retryLater: true }
+  }
+  try {
     const response = await fetch(`${endpointUrl}/v1/records`, {
       method: 'POST',
       headers: createHeaders(apiToken, { 'content-type': 'application/json' }),
-      body: JSON.stringify(capture)
+      body: JSON.stringify(capture),
+      signal: options.signal
     })
     if (response.status === 201 || response.status === 200) return { ok: true }
     let message = `Server returned ${response.status}.`
@@ -106,9 +122,10 @@ export async function postCapture(config: ContextServerConfig, capture: ContextC
     } catch {
       // Keep the HTTP status when a proxy or Worker returns non-JSON.
     }
-    return { ok: false, error: message }
+    const retryLater = response.status === 401 || response.status === 403 || response.status === 429 || response.status >= 500
+    return { ok: false, error: message, status: response.status, retryLater }
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'Network request failed.' }
+    return { ok: false, error: error instanceof Error ? error.message : 'Network request failed.', retryLater: true }
   }
 }
 

@@ -5,7 +5,6 @@ body { background: #1f2021; }
 button, input, textarea { font: inherit; }
 button { cursor: pointer; }
 .capture-shell { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; min-height: 100vh; padding: 24px; background: radial-gradient(circle at 50% -20%, #343638, #1b1c1d 55%); }
-.capture-shell.is-popup { width: 390px; min-height: 480px; }
 .capture-card { width: min(680px, 100%); padding: 26px; border: 1px solid #3d3f41; border-radius: 18px; background: rgba(35, 36, 37, .96); box-shadow: 0 22px 70px rgba(0,0,0,.25); }
 .capture-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 26px; }
 .header-actions { display: flex; align-items: center; gap: 8px; }

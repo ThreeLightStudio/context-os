@@ -1,0 +1,5 @@
+# Copy to .dev.vars (ignored by Git) for local `wrangler dev`.
+# Context Shelf pins its extension ID with the public `key` in
+# apps/client-chrome/public/manifest.json, so this origin is the same for every
+# unpacked install of this repository's build.
+ALLOWED_ORIGINS=chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb
