@@ -65,8 +65,25 @@ Context Server의 `ALLOWED_ORIGINS`가 설치 경로와 무관하게 유지됩�
 
 ## 동기화 (선택)
 
-설정(톱니바퀴)의 **연결 문자열** 칸에 한 줄을 붙여 넣으면 메모가 뒤에서 그
-서버로도 전송됩니다. 주소와 token을 따로 넣는 칸은 없습니다.
+설정(톱니바퀴)의 서버 주소 칸 하나로 연결합니다. 연결하면 메모가 뒤에서 그
+서버로도 전송됩니다. 방법을 고르는 화면은 없고, 넣은 값에 따라 정해집니다.
+
+**로그인해서 연결 (기본)** — 서버 주소(`https://context.example.com`)만 넣으면
+**로그인해서 연결** 버튼이 켜집니다. 누르면 로그인 창(Cloudflare Access)이
+열리고, 로그인하면 서버가 이 확장 전용 토큰을 발급합니다.
+
+- 서버에 로그인 연결이 설정돼 있지 않으면 창을 열지 않고 "연결 문자열을
+  쓰라"고 안내합니다.
+- 로그인 창을 닫음 / 서버가 로그인을 확인하지 못함 / 허용되지 않은 이메일 /
+  응답이 내 요청과 불일치 / 토큰 교환 실패를 각각 구분해 표시합니다.
+- 토큰은 URL에 실리지 않습니다. 창에는 일회용 코드만 돌아오고, 확장만 아는
+  검증값(PKCE)과 함께 교환합니다.
+- 이렇게 받은 토큰은 **연결 해제** 때 서버에서도 폐기됩니다.
+- `identity` 권한은 이 로그인 창을 여는 데만 씁니다.
+
+**연결 문자열 (대안)** — 로컬 서버나 로그인을 설정하지 않은 서버는 아래 한
+줄을 같은 칸에 붙여 넣으면 바로 연결됩니다. 주소와 token을 따로 넣는 칸은
+없습니다.
 
 ```text
 <서버 주소>#<토큰>        예: https://context.example.com#ctx_<token>
@@ -82,7 +99,8 @@ Context Server의 `ALLOWED_ORIGINS`가 설치 경로와 무관하게 유지됩�
 - 붙여 넣은 값과 token은 화면에 다시 표시하지 않습니다. 연결된 뒤에는 서버
   호스트만 보입니다.
 - **연결 해제**는 서버 주소와 token을 지웁니다. 메모와 전송 대기 항목은 기기에
-  남습니다.
+  남습니다. 붙여 넣은 token은 다른 곳에서도 쓸 수 있으므로 서버에서 폐기하지
+  않습니다.
 - 예전 방식(주소·token 따로 입력)으로 연결해 둔 설치는 저장 형식이 같아
   그대로 연결된 상태로 동작합니다.
 
@@ -107,6 +125,7 @@ Context Server의 `ALLOWED_ORIGINS`가 설치 경로와 무관하게 유지됩�
 | `sidePanel` | 사이드 패널 |
 | `scripting` + `<all_urls>` | 저장할 때 선택 문장과 영상 재생 시점 읽기, 설정한 Context Server로 요청 |
 | `alarms` | 전송 대기열 자동 재시도 |
+| `identity` | 로그인해서 연결할 때 로그인 창 열기 (`launchWebAuthFlow`) |
 | `clipboardWrite` | 메모 복사 |
 
 `chrome://` 페이지, Chrome 웹 스토어, PDF 뷰어처럼 스크립트 주입이 막힌
@@ -166,6 +185,7 @@ pnpm --filter context-shelf verify     # typecheck + test + build
 - `src/App.tsx`: 사이드 패널·옵션 페이지 UI
 - `src/background.ts`: 아이콘 클릭/단축키, 전송 대기열 재시도, 배지
 - `src/storage.ts`: 저장소 schema와 마이그레이션, 잠금이 걸린 갱신
-- `src/connectionString.ts`, `src/connection.ts`: 연결 문자열 파싱과 연결/해제
+- `src/connectionString.ts`, `src/connection.ts`: 주소·연결 문자열 파싱과 연결/해제
+- `src/accessLogin.ts`: 로그인 연결(state, PKCE, 코드 교환)
 - `src/outboxSync.ts`: 대기열 전송과 백오프
 - `src/pageNotes.ts`, `src/normalizeUrl.ts`: 페이지 기준 묶기와 기기·서버 메모 병합

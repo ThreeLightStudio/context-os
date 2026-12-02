@@ -17,6 +17,7 @@ For a returning agent, inspect these files first:
 
 - `src/index.ts`: routes, authentication, CORS, security headers, and rate-limit bindings
 - `src/auth.ts`: token format, hashing, and scope checks
+- `src/access.ts`, `src/connect.ts`: Cloudflare Access JWT verification and the sign-in-to-connect flow
 - `src/record.ts`: capture validation and size limits
 - `src/normalizeUrl.ts`: the page identity used to attach memos to what was being viewed
 - `migrations/`: D1 schema changes, applied in filename order
@@ -52,7 +53,7 @@ Clients connect with one line that joins the server address and a token:
 <server address>#<token>        e.g. https://context.example.com#ctx_<token>
 ```
 
-Paste it into the **Connection string** field of the Context Shelf settings. That is the only way the extension is connected; it has no separate address and token fields.
+Paste it into the server address field of the Context Shelf settings; a line containing `#` connects immediately. This is the way to connect to a local server or one without [sign-in](#sign-in-to-connect-cloudflare-access). The extension has no separate address and token fields.
 
 - The address is the `http`/`https` URL clients use to reach the Worker (a path prefix is allowed; credentials, a query, and a trailing slash are not). The token is exactly what `token:create` printed: `ctx_` followed by 43 URL-safe characters. Clients reject anything else instead of guessing.
 - The format carries nothing else, so a line can be written by hand from an address and a token you already hold. Existing tokens stay valid; nothing about tokens, the `api_tokens` table, or authentication changed.
@@ -106,6 +107,52 @@ Authorization: Bearer ctx_<token>
 Tokens are stored only as SHA-256 hashes in D1. `POST` requires the `write` scope, `GET` requires `read`, and `DELETE` requires `delete`. A `401` means the token is missing, invalid, or revoked; `403` means the token does not have the required scope. Record responses are marked `Cache-Control: no-store`.
 
 The browser allow-list is configured with the comma-separated `ALLOWED_ORIGINS` variable. Register exact Chrome extension origins; Context Shelf's pinned origin is `chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb`; native clients do not need a CORS origin.
+
+## Sign in to connect (Cloudflare Access)
+
+Instead of creating a token with the CLI and pasting it, the extension can sign in: the user enters the server address, a Cloudflare Access sign-in window opens, and the Worker issues a device token to the extension. It is optional and **disabled until configured**; the connection string keeps working either way.
+
+### Flow
+
+| Step | Request | Behind Access? |
+| --- | --- | --- |
+| 1 | `GET /v1/connect` → `200 {"login":{"path":"/connect"}}`, or `404` when sign-in is not configured | No |
+| 2 | Browser window: `GET /connect?redirect_uri=…&state=…&code_challenge=…&code_challenge_method=S256` | **Yes** |
+| 3 | `302` to `redirect_uri?code=…&state=…` (or `?error=access_denied\|email_not_allowed\|invalid_request&state=…`) | — |
+| 4 | `POST /v1/connect/token` with `{"code","code_verifier","redirect_uri"}` → `201 {"token","tokenId","name"}` | No |
+| — | `DELETE /v1/tokens/current` (Bearer token) → `204`; a sign-in token revokes itself | No |
+
+- **The Worker is the gate, not Access.** `/connect` verifies the `Cf-Access-Jwt-Assertion` header itself: RS256 signature against `https://<team-name>.cloudflareaccess.com/cdn-cgi/access/certs`, `iss` equal to the team domain, `aud` containing the application's AUD tag, `exp`/`nbf`, and a non-empty `email` (service tokens are refused). A missing header, a failed check, or keys that cannot be fetched never produce a code.
+- **Fail closed.** Without both `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`, steps 1, 2 and 4 answer exactly like a path that does not exist.
+- **The token never appears in a URL.** The redirect carries only a one-time code. The code is stored as a SHA-256 hash (`connect_codes`, migration `0005`), lives two minutes, and is marked used before anything else is checked, so a replay or a wrong `code_verifier` cannot be retried. The exchange requires the PKCE verifier that only the extension holds.
+- **No open redirect.** `redirect_uri` must be `https://<extension id>.chromiumapp.org/…` for an extension ID listed in `ALLOWED_ORIGINS` (no port, query, fragment, or credentials). Anything else gets a `400` and no redirect.
+- **Issued tokens** are ordinary rows in `api_tokens` with `read` and `write` only — never `delete`, which stays a CLI-issued capability. The name is `access:<email> <issued-at>`, so `pnpm token:list` shows where a token came from and `pnpm token:revoke` revokes it like any other. Every sign-in issues a new token.
+- **Self-revocation** is limited to tokens whose name starts with `access:`. A CLI-issued token gets `403`, because it may be shared with other clients.
+- The exchange and self-revocation use the same origin allow-list, CORS headers, and rate-limit bindings as the record API.
+
+### Variables
+
+| Variable | Value |
+| --- | --- |
+| `ACCESS_TEAM_DOMAIN` | `https://<team-name>.cloudflareaccess.com` (the `iss` of Access tokens; no trailing slash needed) |
+| `ACCESS_AUD` | The application's **Application Audience (AUD) Tag** |
+| `ACCESS_ALLOWED_EMAILS` | Optional. Comma-separated emails checked in addition to the Access policy |
+
+Set them as Worker variables (in your private `wrangler.jsonc` or the dashboard). Do not commit real values.
+
+### Cloudflare dashboard setup
+
+The Access application must cover **only** the `/connect` path. `/v1/*` — the record API, the code exchange, and self-revocation — must stay outside Access, because the extension, the MCP adapter and other clients call it with a Bearer token and cannot complete an interactive sign-in.
+
+1. **Use a custom domain for the Worker** (Workers & Pages → your Worker → Settings → Domains & Routes). Cloudflare's documentation describes Access on a `workers.dev` address only as protecting the whole URL, which would also put `/v1/*` behind the sign-in; it does not document a path-scoped application on `workers.dev`. Do not turn on the Worker's `workers.dev` Access option for this.
+2. In **Zero Trust → Access controls → Applications**, choose **Create new application → Self-hosted and private → Add public hostname**, pick the Worker's domain, and set **Path** to `connect`. Leave the path empty only if you intend to protect the whole hostname — you do not.
+3. Add an **Access policy** with action **Allow**, rule type **Include**, selector **Emails**, value your own email address. Access applications are deny-by-default, so nobody else passes. Choose a **Session Duration**.
+4. Open the application again (**Edit → Additional settings**) and copy the **Application Audience (AUD) Tag**.
+5. Put the team domain and the AUD tag into the Worker variables above, apply migration `0005` (`pnpm db:migrate:remote`), and deploy (`pnpm run deploy`).
+6. Check from a terminal, without signing in: `curl -i https://<your-domain>/v1/connect` must return `200`, `curl -i https://<your-domain>/v1/records` must return `401` from the Worker (not an Access redirect), and `curl -i 'https://<your-domain>/connect'` must be answered by Access, not by the Worker.
+7. In the extension settings, enter `https://<your-domain>` and choose **Sign in to connect**.
+
+Verified against Cloudflare's documentation (December 2026): the header and cookie names, the certs URL and its two rotating keys (rotated every 6 weeks by default), RS256, the `iss`/`aud`/`email` claims, and the dashboard labels above. Not stated in the pages consulted, so confirm on first use: that a path-scoped application's rule also covers sub-paths (this is why the exchange lives under `/v1/` and not under `/connect/`), and that Access returns the browser to `/connect` with its original query string after sign-in. If the query string were dropped, `/connect` would answer `400 redirect_uri is not an allowed extension callback address` and no token would be issued.
 
 ## Manage device tokens
 

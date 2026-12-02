@@ -27,7 +27,7 @@ pnpm --filter context-shelf build
 
 | 계층 | 추가하는 때 | 달라지는 점 |
 | --- | --- | --- |
-| [Context Server](apps/server-context/README.md) — Worker + D1, 로컬 또는 내 Cloudflare 계정 | 메모를 여러 기기에서 보거나 에이전트가 읽게 하고 싶을 때 | `pnpm token:create`가 출력하는 한 줄(`서버주소#토큰`)을 붙여 넣어 연결합니다. 확장은 여전히 기기에 먼저 저장한 뒤, 뒤에서 각 메모를 보내고 도착할 때까지 다시 시도합니다. 서버가 연결돼 있는 동안에는 보고 있는 탭의 URL을 **내** 서버에 조회해 그 페이지의 메모를 보여 줍니다. |
+| [Context Server](apps/server-context/README.md) — Worker + D1, 로컬 또는 내 Cloudflare 계정 | 메모를 여러 기기에서 보거나 에이전트가 읽게 하고 싶을 때 | 서버 주소를 넣고 로그인해서 연결합니다. Cloudflare Access가 로그인 화면을 띄우고, Worker가 이를 검증해 확장 전용 토큰을 발급합니다. Access가 없는 서버나 로컬 서버는 `pnpm token:create`가 출력하는 연결 문자열 한 줄(`서버주소#토큰`)을 같은 칸에 붙여 넣습니다. 확장은 여전히 기기에 먼저 저장한 뒤, 뒤에서 각 메모를 보내고 도착할 때까지 다시 시도합니다. 서버가 연결돼 있는 동안에는 보고 있는 탭의 URL을 **내** 서버에 조회해 그 페이지의 메모를 보여 줍니다. |
 | [MCP 어댑터](apps/server-mcp/README.md) | 어떤 페이지에 내가 적은 것을 에이전트가 읽게 하고 싶을 때 | `get_page_notes`가 URL이나 제목으로 그 페이지의 메모를 돌려주고, `search_context`와 `get_recent_contexts`도 페이지·선택 문장·재생 시점을 포함합니다. 기본은 읽기 전용입니다. |
 
 로컬 Worker/D1 준비와 명시적인 원격 migration·배포 단계는 [설치 모드](docs/setup-modes.md)를 따르세요. 배포는 내 Cloudflare 계정에 직접 운영하는 구성이며 관리형 동기화 서비스가 아닙니다.
@@ -57,6 +57,7 @@ pnpm --filter server-mcp start
 | 메모는 무엇보다 먼저 기기에 저장합니다. | 저장이 서버를 기다리거나 서버 때문에 실패하지 않습니다. 보내지 못한 메모는 대기열에 남아 브라우저 시작 시, 네트워크 복귀 시, 간격을 늘려 가는 타이머로 다시 전송됩니다. | [저장소와 마이그레이션](apps/client-chrome/src/storage.ts) · [대기열 동기화](apps/client-chrome/src/outboxSync.ts) |
 | 페이지는 정규화한 URL로 식별합니다. | 추적 파라미터, 해시, YouTube 타임스탬프·단축 링크 변형이 확장·서버·MCP 모두에서 한 페이지로 모입니다. 서버는 기록을 쓸 때 이 값을 저장합니다. 그 필드가 생기기 전의 기록은 백필하기 전까지 저장된 주소 그대로만 일치합니다. | [normalizeUrl](apps/server-context/src/normalizeUrl.ts) · [서버 계약](apps/server-context/README.md) |
 | 작은 텍스트 기록을 기기 토큰의 권한으로 보호합니다. | 같은 ID의 동일 요청 재시도는 중복 저장하지 않고, 다른 내용이면 충돌합니다. 기록 쓰기는 추가 방식이며 별도 `delete` 권한으로 제거할 수 있습니다. | [API 구현](apps/server-context/src/index.ts) · [기록 검증](apps/server-context/src/record.ts) · [API 테스트](apps/server-context/test/index.test.ts) |
+| 로그인 연결에서 토큰은 URL에 실리지 않습니다. | Access는 `/connect`만 보호하고, Worker가 Access JWT를 직접 검증하며 설정하지 않으면 꺼져 있습니다. 브라우저에는 일회용 코드만 전달되고, PKCE 검증값과 함께 읽기·쓰기 토큰으로 교환됩니다. 돌아갈 주소는 허용된 확장의 콜백으로 제한됩니다. | [Access 검증](apps/server-context/src/access.ts) · [연결 흐름](apps/server-context/src/connect.ts) · [테스트](apps/server-context/test/connect.test.ts) |
 | MCP는 Context API 위의 선택적인 조회 계층입니다. | D1에 직접 접근하지 않고, 쓰기 모드에서도 새 리비전을 추가합니다. | [MCP 도구](apps/server-mcp/src/tools.ts) · [MCP 테스트](apps/server-mcp/test/pages.test.ts) |
 
 Context API는 크기가 제한된 텍스트와 지원하는 메타데이터를 받습니다. 첨부 파일·스크린샷·HTML·DOM 콘텐츠 업로드는 지원하지 않습니다. D1에는 토큰의 해시를 저장합니다. 원래 토큰, 실제 설정, 기록 데이터는 Git에 넣지 마세요. 제한과 권한은 [서버 계약](apps/server-context/README.md)에 있습니다.
@@ -87,8 +88,8 @@ pnpm verify
 
 ### 예전 빌드에서 옮겨 올 때
 
-- manifest `key`가 없던 빌드는 설치 경로마다 확장 ID가 달랐습니다. Chrome 저장소는 ID에 묶이므로 ID가 고정된 빌드는 빈 기기 저장소로 시작합니다. 연결 문자열(`https://<Worker 주소>#ctx_<token>`)을 한 번 붙여 넣으세요. 서버에 동기화돼 있던 메모는 다시 보입니다.
-- 배포된 Context Server는 `ALLOWED_ORIGINS`에 고정 origin `chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb`를 허용해야 하고, 재생 시점이 붙은 메모를 받으려면 migration `0004`와 현재 Worker가 필요합니다. 그 전까지 해당 메모는 확장의 대기열에서 기다리며 사라지지 않습니다.
+- manifest `key`가 없던 빌드는 설치 경로마다 확장 ID가 달랐습니다. Chrome 저장소는 ID에 묶이므로 ID가 고정된 빌드는 빈 기기 저장소로 시작합니다. 한 번 다시 연결하세요(로그인, 또는 연결 문자열 `https://<서버 주소>#ctx_<token>`). 서버에 동기화돼 있던 메모는 다시 보입니다.
+- 배포된 Context Server는 `ALLOWED_ORIGINS`에 고정 origin `chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb`를 허용해야 하고, 재생 시점이 붙은 메모를 받으려면 migration `0004`와 현재 Worker가 필요합니다(로그인 연결에는 migration `0005`와 Access 변수도 필요합니다). 그 전까지 해당 메모는 확장의 대기열에서 기다리며 사라지지 않습니다.
 - `normalizedUrl`이 생기기 전에 저장된 기록은 저장된 주소와 정확히 같을 때만 찾아집니다. 백필은 별도로 결정해야 하는 작업이며 [설치 모드](docs/setup-modes.md)에 설명되어 있습니다.
 
 ## 라이선스

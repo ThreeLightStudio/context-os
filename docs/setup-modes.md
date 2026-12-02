@@ -9,6 +9,7 @@ Context OS의 기본 경로는 **Chrome 확장 하나**입니다. 메모는 항�
 | 0. 확장만 (기본) | 한 브라우저에서 보면서 적기 | Chrome 확장 로컬 저장소 | 없음 |
 | 1. 로컬 Context Server | 로컬에서 MCP로 읽기, 동기화 동작 확인 | 기기 + 로컬 Worker/D1 | Wrangler |
 | 2. Cloudflare D1 동기화 | 여러 기기, 기기 밖 보관 | 기기 + 내 Cloudflare Worker/D1 | Cloudflare 계정 |
+| + 로그인 연결 | 토큰 복사 없이 로그인으로 확장 연결 | (연결 방법만 바뀜) | 2 + 사용자 도메인 + Cloudflare Access |
 | + MCP | 에이전트가 페이지의 메모를 읽기 | (서버의 기록을 읽기만 함) | 1 또는 2 |
 
 어느 단계에서도 메모 저장은 서버를 기다리지 않습니다. API token과 실제 설정 파일은 저장소에 커밋하지 않습니다.
@@ -64,7 +65,7 @@ http://127.0.0.1:17001#ctx_<token>
 
 ### 2) 확장 연결
 
-확장 **설정**의 **연결 문자열** 칸에 위 한 줄을 붙여 넣습니다. 붙여 넣는 즉시 형식을 검사해 저장하고 서버에 한 번 요청해 결과를 보여 줍니다. 형식이 틀리면 무엇이 틀렸는지 알려 주고 아무것도 저장하지 않습니다. 붙여 넣은 값과 token은 화면에 다시 표시되지 않습니다. 연결 전에 적어 둔 메모가 있으면 연결 즉시 뒤에서 전송됩니다. 연결을 끊으려면 같은 화면의 **연결 해제**를 누릅니다(메모와 전송 대기 항목은 기기에 남습니다).
+확장 **설정**의 서버 주소 칸에 위 한 줄을 붙여 넣습니다(`#`가 들어 있으면 연결 문자열로 처리합니다). 로컬 서버는 Access 뒤에 둘 수 없으므로 항상 이 방식으로 연결합니다. 붙여 넣는 즉시 형식을 검사해 저장하고 서버에 한 번 요청해 결과를 보여 줍니다. 형식이 틀리면 무엇이 틀렸는지 알려 주고 아무것도 저장하지 않습니다. 붙여 넣은 값과 token은 화면에 다시 표시되지 않습니다. 연결 전에 적어 둔 메모가 있으면 연결 즉시 뒤에서 전송됩니다. 연결을 끊으려면 같은 화면의 **연결 해제**를 누릅니다(메모와 전송 대기 항목은 기기에 남습니다).
 
 확인할 것:
 
@@ -124,13 +125,78 @@ pnpm exec wrangler d1 migrations list db-context --remote
 pnpm token:list -- --remote
 ```
 
-출력된 연결 문자열 한 줄을 확장 **설정**의 **연결 문자열** 칸에 붙여 넣습니다. 이미 token이 있다면 새로 만들 필요 없이 `https://<Worker 주소>#ctx_<token>`으로 직접 조합해 붙여 넣으면 됩니다. 기존 token은 그대로 유효합니다.
+기본 연결 방법은 아래 [로그인으로 연결하기](#로그인으로-연결하기-cloudflare-access-선택-권장)입니다. Access를 설정하지 않는다면 출력된 연결 문자열 한 줄을 확장 **설정**의 서버 주소 칸에 붙여 넣습니다. 이미 token이 있다면 새로 만들 필요 없이 `https://<Worker 주소>#ctx_<token>`으로 직접 조합해 붙여 넣으면 됩니다. 기존 token은 그대로 유효합니다.
+
+### 로그인으로 연결하기: Cloudflare Access (선택, 권장)
+
+토큰을 CLI로 만들어 복사하는 대신, 확장에 서버 주소만 넣고 로그인 창에서 로그인하면 Worker가 이 확장용 토큰을 발급합니다. 2단계(Cloudflare 배포)를 마친 뒤 아래를 추가로 설정합니다. 설정하지 않으면 이 기능은 꺼져 있고(해당 경로는 없는 것처럼 404), 연결 문자열 방식은 그대로 쓸 수 있습니다.
+
+핵심 규칙: **Access로 보호하는 것은 `/connect` 경로 하나뿐입니다.** `/v1/*`(기록 API, 코드 교환, 토큰 자기 폐기)는 반드시 Access 밖에 두세요. 확장·MCP 등은 Bearer 토큰으로 `/v1/*`을 호출하며 로그인 화면을 통과할 수 없습니다.
+
+#### 1) Worker에 사용자 도메인 연결
+
+Workers & Pages → 해당 Worker → Settings → Domains & Routes에서 내 도메인(예: `context.<내 도메인>`)을 연결합니다.
+
+Cloudflare 문서는 `workers.dev` 주소의 Access를 "그 Worker의 URL 전체를 보호"하는 것으로만 설명하고, `workers.dev`에서 경로 하나만 보호하는 애플리케이션은 문서화하지 않았습니다. 전체를 보호하면 `/v1/*`까지 로그인 뒤로 들어가 동기화가 깨지므로, 이 기능은 사용자 도메인에서 설정하세요. Worker 설정의 `workers.dev` Access 옵션은 켜지 않습니다.
+
+#### 2) Access 애플리케이션 만들기
+
+1. **Zero Trust → Access controls → Applications → Create new application → Self-hosted and private**
+2. **Add public hostname**에서 위 도메인을 고르고 **Path**에 `connect`를 입력합니다. (Path를 비우면 도메인 전체가 보호됩니다. 비우지 마세요.)
+3. **Access policies**에 정책을 추가합니다: Action **Allow**, 규칙 **Include** → 선택자 **Emails** → 본인 이메일. Access 애플리케이션은 기본이 거부라서 이 이메일만 통과합니다.
+4. **Session Duration**을 정하고 저장합니다.
+5. 애플리케이션을 다시 열어 **Edit → Additional settings**에서 **Application Audience (AUD) Tag**를 복사합니다.
+
+#### 3) Worker 변수와 배포
+
+실제 `wrangler.jsonc`(git 무시) 또는 대시보드의 Worker 변수에 넣습니다. 실제 값은 저장소에 커밋하지 않습니다.
+
+| 변수 | 값 |
+| --- | --- |
+| `ACCESS_TEAM_DOMAIN` | `https://<team-name>.cloudflareaccess.com` |
+| `ACCESS_AUD` | 위에서 복사한 AUD Tag |
+| `ACCESS_ALLOWED_EMAILS` | (선택) 쉼표로 구분한 이메일. Access 정책과 별개로 Worker가 한 번 더 대조합니다 |
+| `ALLOWED_ORIGINS` | `chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb` (로그인 후 돌아갈 주소도 이 확장 ID에서만 허용됩니다) |
+
+```sh
+pnpm db:migrate:remote     # migration 0005: 일회용 코드 테이블 추가
+pnpm run deploy
+```
+
+순서는 migration → 변수 → 배포 → Access 애플리케이션 확인입니다. 두 변수 중 하나라도 비어 있으면 Worker는 로그인 연결을 열지 않습니다.
+
+#### 4) 확인
+
+로그인하지 않은 터미널에서:
+
+```sh
+curl -i https://<내 도메인>/v1/connect      # 200 {"login":{"path":"/connect"}}
+curl -i https://<내 도메인>/v1/records      # Worker의 401 (Access 리다이렉트가 아니어야 함)
+curl -i https://<내 도메인>/connect         # Access가 응답 (로그인으로 보냄)
+```
+
+그다음 확장 **설정**의 서버 주소 칸에 `https://<내 도메인>`을 넣고 **로그인해서 연결**을 누릅니다. 로그인 창에서 로그인하면 "로그인해서 연결했습니다"가 표시됩니다.
+
+- 발급된 토큰은 `pnpm token:list -- --remote`에 `access:<이메일> <발급 시각>` 이름으로 보이고, 권한은 읽기·쓰기입니다(삭제 권한 없음). `pnpm token:revoke`로 폐기할 수 있습니다.
+- 확장에서 **연결 해제**를 누르면 로그인으로 받은 토큰은 서버에서도 폐기됩니다. 붙여 넣은 토큰은 다른 클라이언트와 함께 쓸 수 있으므로 서버에서 폐기하지 않습니다.
+- 로그인할 때마다 새 토큰이 발급됩니다. 쓰지 않는 예전 토큰은 `token:list`로 확인해 폐기하세요.
+
+확장이 보여 주는 실패 안내:
+
+| 안내 | 원인 |
+| --- | --- |
+| 이 서버는 로그인 연결이 설정돼 있지 않습니다 | Worker 변수 미설정, 또는 예전 Worker |
+| 로그인 창이 닫혀 연결하지 않았습니다 | 창을 닫았거나, Access가 이메일을 거부한 화면에서 닫음 |
+| 서버가 Access 로그인을 확인하지 못했습니다 | `/connect`가 Access로 보호되지 않음, 또는 팀 도메인·AUD 불일치 |
+| 로그인한 이메일이 허용 목록에 없습니다 | `ACCESS_ALLOWED_EMAILS`에 없음 |
+
+Cloudflare 문서에서 확인하지 못해 첫 사용 때 직접 확인해야 하는 점: 로그인 후 Access가 원래 주소의 쿼리 문자열을 유지한 채 `/connect`로 돌려보내는지. 유지되지 않으면 로그인 창에 `redirect_uri is not an allowed extension callback address`(400)가 보이고 토큰은 발급되지 않습니다. 서버 쪽 동작과 보안 결정은 [`apps/server-context/README.md`](../apps/server-context/README.md#sign-in-to-connect-cloudflare-access)에 있습니다.
 
 ### 이미 배포해 둔 서버를 올릴 때
 
 기존 배포는 다음 세 가지를 맞춰야 새 확장과 온전히 동작합니다. 순서대로 진행하세요.
 
-1. **migration `0004` 적용**: `pnpm exec wrangler d1 migrations list db-context --remote`로 미적용 목록을 확인한 뒤 `pnpm db:migrate:remote`. 인덱스 하나를 추가할 뿐 기존 기록과 기존 인덱스는 건드리지 않습니다.
+1. **migration `0004`, `0005` 적용**: `pnpm exec wrangler d1 migrations list db-context --remote`로 미적용 목록을 확인한 뒤 `pnpm db:migrate:remote`. `0004`는 인덱스 하나, `0005`는 로그인 연결용 일회용 코드 테이블을 추가할 뿐 기존 기록·토큰·인덱스는 건드리지 않습니다.
 2. **`ALLOWED_ORIGINS` 갱신**: 실제 `wrangler.jsonc`(또는 대시보드 변수)의 값을 `chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb`로 바꿉니다. 예전 빌드를 당분간 함께 쓴다면 쉼표로 둘 다 넣습니다.
 3. **Worker 배포**: `pnpm run deploy`. 새 Worker는 기록을 받을 때 `context.browser.normalizedUrl`을 직접 계산해 저장하고 `mediaTimeSeconds`를 받습니다.
 
@@ -183,7 +249,7 @@ pnpm --filter server-mcp start
 - 로컬 D1을 옮기거나 백업할 때는 `wrangler d1 export db-context --local`을 사용하고, 내보낸 데이터는 별도로 보호합니다.
 - Cloudflare에서 기기를 분실하거나 token이 노출되면 `pnpm token:revoke -- --remote --id <token-id>`로 즉시 폐기하고 새 token을 만듭니다.
 - 확장에 `저장된 설정을 열지 못했습니다`가 표시되면 **다시 시도**해 기존 Chrome 저장소를 보호하세요.
-- manifest `key`가 없던 예전 빌드는 확장 ID가 달라 Chrome 저장소가 분리돼 있습니다. 새 빌드에서는 연결 문자열(`https://<Worker 주소>#ctx_<token>`)을 한 번 붙여 넣으세요. 예전 빌드에 보내지 못한 메모가 남아 있다면, 그 빌드를 지우기 전에 서버를 연결해 전송을 끝내세요.
+- manifest `key`가 없던 예전 빌드는 확장 ID가 달라 Chrome 저장소가 분리돼 있습니다. 새 빌드에서는 한 번 다시 연결하세요(로그인 연결, 또는 연결 문자열 `https://<서버 주소>#ctx_<token>`). 예전 빌드에 보내지 못한 메모가 남아 있다면, 그 빌드를 지우기 전에 서버를 연결해 전송을 끝내세요.
 
 ## 외부 진입점 운영 모델
 
