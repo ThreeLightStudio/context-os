@@ -1,10 +1,12 @@
-import { ArrowLeft, CalendarDays, Check, Cloud, CloudOff, Copy, Link2, Monitor, Play, RefreshCw, Search, Send, Settings, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowLeft, CalendarDays, Check, Cloud, CloudOff, Copy, Link2, Play, RefreshCw, Search, Send, Settings, Sparkles, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getActiveTab, readPageContext, subscribeToActiveTab } from './chromeApi'
 import { getBrowserTimeZone, getLocalDate, normalizeBrainEndpointUrl, runDailySummary } from './brainCapture'
 import type { DailySummaryResult } from './brainCapture'
 import { DEFAULT_BRAIN_SERVER_URL } from './config'
-import { checkContextServerConnection, createMemoCapture, deleteRemoteCapture, listRemoteCaptures, normalizeEndpointUrl } from './contextCapture'
+import { connectionLabel, connectWithConnectionString, disconnectContextServer } from './connection'
+import { CONNECTION_STRING_EXAMPLE } from './connectionString'
+import { createMemoCapture, deleteRemoteCapture, listRemoteCaptures } from './contextCapture'
 import type { RemoteCapture } from './contextCapture'
 import { filterLinkedThoughtsForUrl, LinkedThoughtsLoader } from './linkedThoughts'
 import { createI18n, resolveLocale } from './i18n'
@@ -16,7 +18,7 @@ import { flushOutbox } from './outboxSync'
 import { closeSidePanelOnToggle } from './sidePanelToggle'
 import { loadLocalePreference, loadStoredSettings, saveLocalePreference, subscribeToLocalePreferenceChanges, subscribeToStoredSettingsChanges, updateAppData, updateStoredSettings } from './storage'
 import { copyTextToClipboard, filterThoughtsForCopy, formatThoughtsForClipboard, getThoughtCopyRange } from './thoughtExport'
-import type { ActiveTab, AppData, CaptureOutboxItem, ChromeSurface, DeploymentMode, PageMemo } from './types'
+import type { ActiveTab, AppData, CaptureOutboxItem, ChromeSurface, PageMemo } from './types'
 import type { ThoughtCopyRange } from './thoughtExport'
 
 type Screen = 'capture' | 'settings' | 'thoughts' | 'summary'
@@ -42,10 +44,8 @@ export function App({ surface }: { surface: ChromeSurface }) {
   const [activeTab, setActiveTab] = useState<ActiveTab | null>(null)
   const [note, setNote] = useState('')
   const [screen, setScreen] = useState<Screen>('capture')
-  const [deploymentMode, setDeploymentMode] = useState<DeploymentMode>('local')
-  const [endpoint, setEndpoint] = useState('')
   const [apiToken, setApiToken] = useState('')
-  const [tokenInput, setTokenInput] = useState('')
+  const [connectionInput, setConnectionInput] = useState('')
   const [brainEndpoint, setBrainEndpoint] = useState('')
   const [brainApiToken, setBrainApiToken] = useState('')
   const [brainTokenInput, setBrainTokenInput] = useState('')
@@ -116,13 +116,12 @@ export function App({ surface }: { surface: ChromeSurface }) {
     try {
       const stored = await loadStoredSettings()
       setData(stored.data)
+      // The connection is applied as soon as it is pasted, so it is never a pending form value.
+      setApiToken(stored.apiToken)
       const preserveSettingsForm = screenRef.current === 'settings' && settingsDirtyRef.current && !options.replaceSettingsForm
       if (preserveSettingsForm) {
         setSettingsChangedElsewhere(true)
       } else {
-        setDeploymentMode(stored.data.sync.mode)
-        setEndpoint(stored.data.sync.endpointUrl)
-        setApiToken(stored.apiToken)
         setBrainEndpoint(stored.data.sync.brainEndpointUrl)
         setBrainApiToken(stored.brainApiToken)
         setSettingsChangedElsewhere(false)
@@ -269,17 +268,6 @@ export function App({ surface }: { surface: ChromeSurface }) {
     await syncPending('save')
   }, [activeTab, data, note, syncPending, t, update])
 
-  const selectDeploymentMode = (mode: DeploymentMode) => {
-    if (mode === deploymentMode) return
-    settingsDirtyRef.current = true
-    setDeploymentMode(mode)
-    setEndpoint('')
-    setApiToken('')
-    setTokenInput('')
-    setConnectionStatus('')
-    setStatus('')
-  }
-
   const markSettingsDirty = () => {
     settingsDirtyRef.current = true
   }
@@ -328,32 +316,17 @@ export function App({ surface }: { surface: ChromeSurface }) {
   const saveSettings = async () => {
     if (!data) return
     try {
-      const endpointUrl = endpoint.trim() ? normalizeEndpointUrl(endpoint) : ''
-      const modeChanged = deploymentMode !== data.sync.mode
-      const nextApiToken = tokenInput.trim() || (modeChanged ? '' : apiToken)
-      if (deploymentMode === 'cloudflare' && (!endpointUrl || !nextApiToken)) {
-        throw new Error(t('settings.cloudflareRequirements'))
-      }
-      if ((endpointUrl === '') !== (nextApiToken === '')) {
-        throw new Error(t('settings.pairedCredentials'))
-      }
       const brainEndpointUrl = brainEndpoint.trim() ? normalizeBrainEndpointUrl(brainEndpoint) : DEFAULT_BRAIN_SERVER_URL
       const nextBrainApiToken = brainTokenInput.trim() || brainApiToken
       const { data: next } = await updateStoredSettings((current) => ({
         ...current,
-        sync: { ...current.sync, mode: deploymentMode, endpointUrl, brainEndpointUrl }
-      }), { apiToken: nextApiToken, brainApiToken: nextBrainApiToken })
+        sync: { ...current.sync, brainEndpointUrl }
+      }), { brainApiToken: nextBrainApiToken })
       setData(next)
-      setApiToken(nextApiToken)
-      setTokenInput('')
-      setEndpoint(endpointUrl)
       setBrainApiToken(nextBrainApiToken)
       setBrainTokenInput('')
       setBrainEndpoint(brainEndpointUrl)
-      setConnectionStatus('')
-      setStatus(endpointUrl && nextApiToken
-        ? deploymentMode === 'local' ? t('settings.localConnectionSaved') : t('settings.cloudflareConnectionSaved')
-        : t('settings.deviceOnlySaved'))
+      setStatus(t('settings.saved'))
       settingsDirtyRef.current = false
       brainSettingsDirtyRef.current = false
       setScreen('capture')
@@ -362,48 +335,39 @@ export function App({ surface }: { surface: ChromeSurface }) {
     }
   }
 
-  const verifyConnection = async () => {
-    if (!data || connectionChecking) return
+  /** Paste one line, and the server is connected: validate, store, then ask the server once. */
+  const connect = async (input: string) => {
+    if (connectionChecking) return
     setConnectionChecking(true)
     setConnectionStatus(t('settings.connectionSaving'))
-    const nextApiToken = tokenInput.trim() || apiToken
-    const result = await checkContextServerConnection({ endpointUrl: endpoint, apiToken: nextApiToken })
-    if (!result.ok) {
-      setConnectionStatus(result.error)
-      setConnectionChecking(false)
-      return
-    }
-
     try {
-      const endpointUrl = normalizeEndpointUrl(endpoint)
-      const { data: next } = await updateStoredSettings((current) => ({
-        ...current,
-        sync: { ...current.sync, mode: deploymentMode, endpointUrl }
-      }), { apiToken: nextApiToken })
-      setData(next)
-      setEndpoint(endpointUrl)
-      setApiToken(nextApiToken)
-      setTokenInput('')
-    setConnectionStatus(t('settings.connectionSaved'))
-      setStatus(deploymentMode === 'local' ? t('settings.localConnectionSaved') : t('settings.cloudflareConnectionSaved'))
-      settingsDirtyRef.current = brainSettingsDirtyRef.current
-    } catch (error) {
-      setConnectionStatus(error instanceof Error ? error.message : t('settings.connectionSaveError'))
+      const result = await connectWithConnectionString(input)
+      if (result.status === 'invalid') {
+        setConnectionStatus(t(`connection.invalid.${result.reason}`))
+        return
+      }
+      if (result.status === 'storage-error') {
+        setConnectionStatus(t('settings.connectionSaveError'))
+        return
+      }
+      // Never keep the pasted line around: it contains the token.
+      setConnectionInput('')
+      setData(result.data)
+      setApiToken(result.apiToken)
+      setConnectionStatus(result.check.ok ? t('connection.connected') : t(`connection.check.${result.check.kind}`))
     } finally {
       setConnectionChecking(false)
     }
   }
 
-  const clearApiToken = async () => {
-    if (!data) return
+  const disconnect = async () => {
     try {
-      await updateStoredSettings((current) => current, { apiToken: '' })
+      setData(await disconnectContextServer())
       setApiToken('')
-      setTokenInput('')
-      setConnectionStatus('')
-      setStatus(t('settings.apiTokenDeleted'))
+      setConnectionInput('')
+      setConnectionStatus(t('connection.disconnected'))
     } catch {
-      setStatus(t('settings.apiTokenDeleteError'))
+      setConnectionStatus(t('connection.disconnectError'))
     }
   }
 
@@ -610,39 +574,37 @@ export function App({ surface }: { surface: ChromeSurface }) {
             </select>
           </label>
           <div className="settings-section-heading"><p className="eyebrow">{t('settings.storageEyebrow')}</p><h2>{t('settings.storageTitle')}</h2></div>
-          <div className="mode-picker" role="radiogroup" aria-label={t('settings.operationMode')}>
-            <label className={`mode-option ${deploymentMode === 'local' ? 'is-selected' : ''}`}>
-              <input type="radio" name="deployment-mode" checked={deploymentMode === 'local'} onChange={() => selectDeploymentMode('local')} />
-              <Monitor size={17} aria-hidden="true" />
-              <span><strong>{t('settings.local')}</strong><small>{t('settings.localDescription')}</small></span>
-            </label>
-            <label className={`mode-option ${deploymentMode === 'cloudflare' ? 'is-selected' : ''}`}>
-              <input type="radio" name="deployment-mode" checked={deploymentMode === 'cloudflare'} onChange={() => selectDeploymentMode('cloudflare')} />
-              <Cloud size={17} aria-hidden="true" />
-              <span><strong>{t('settings.cloudflare')}</strong><small>{t('settings.cloudflareDescription')}</small></span>
-            </label>
-          </div>
-          <p className="help-text">{deploymentMode === 'local' ? t('settings.localHelp') : t('settings.cloudflareHelp')}</p>
-          <label className="capture-field">
-            <span>{deploymentMode === 'local' ? t('settings.localEndpoint') : t('settings.cloudflareEndpoint')}</span>
-            <input value={endpoint} onChange={(event) => { markSettingsDirty(); setEndpoint(event.target.value); setConnectionStatus('') }} placeholder={deploymentMode === 'local' ? 'http://127.0.0.1:17001' : 'https://context.example.com'} inputMode="url" />
-          </label>
+          {data.sync.endpointUrl && apiToken ? (
+            <>
+              <p className="secret-status" role="status"><Cloud size={14} aria-hidden="true" /> <strong>{t('connection.connectedTo')}</strong> {connectionLabel(data.sync.endpointUrl)}</p>
+              <p className="help-text">{t('connection.connectedHelp')}</p>
+            </>
+          ) : <p className="help-text">{t('connection.notConnectedHelp')}</p>}
           <label className="capture-field settings-token-field">
-            <span>{t('settings.apiToken')}</span>
+            <span>{data.sync.endpointUrl && apiToken ? t('connection.replaceLabel') : t('connection.label')}</span>
             <input
               type="password"
-              value={tokenInput}
-              onChange={(event) => { markSettingsDirty(); setTokenInput(event.target.value); setConnectionStatus('') }}
-              placeholder={apiToken ? t('settings.apiTokenConfiguredPlaceholder') : t('settings.apiTokenPlaceholder')}
-              autoComplete="new-password"
+              value={connectionInput}
+              disabled={connectionChecking}
+              onChange={(event) => { setConnectionInput(event.target.value); setConnectionStatus('') }}
+              onPaste={(event) => {
+                // Pasting is the whole gesture: connect without a second click.
+                const pasted = event.clipboardData.getData('text')
+                if (!pasted.trim()) return
+                event.preventDefault()
+                setConnectionInput(pasted.trim())
+                void connect(pasted)
+              }}
+              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void connect(connectionInput) } }}
+              placeholder={CONNECTION_STRING_EXAMPLE}
+              autoComplete="off"
               spellCheck={false}
             />
           </label>
-          <p className="secret-status" role="status"><strong>{t('settings.apiToken')}</strong>{apiToken ? ` ${t('settings.configured')}` : ` ${t('settings.notConfigured')}`}</p>
-          <p className="help-text">{t('settings.tokenStorageHelp')}</p>
-          {endpoint.trim() || tokenInput.trim() || apiToken ? <button className="secondary-button" type="button" disabled={connectionChecking} onClick={() => void verifyConnection()}>{connectionChecking ? <><RefreshCw size={17} className="spin" />{t('settings.connectionSaving')}</> : <><RefreshCw size={17} />{t('settings.verifyAndSave')}</>}</button> : null}
+          <p className="help-text">{t('connection.formatHelp')}</p>
+          {connectionInput.trim() ? <button className="secondary-button" type="button" disabled={connectionChecking} onClick={() => void connect(connectionInput)}>{connectionChecking ? <><RefreshCw size={17} className="spin" />{t('settings.connectionSaving')}</> : <><Cloud size={17} />{t('connection.connect')}</>}</button> : null}
           {connectionStatus ? <p className="connection-status" role="status">{connectionStatus}</p> : null}
-          {endpoint.trim() || tokenInput.trim() || apiToken ? <p className="help-text">{t('settings.applyHelp')}</p> : null}
+          {data.sync.endpointUrl || apiToken ? <button className="danger-button" type="button" onClick={() => void disconnect()}>{t('connection.disconnect')}</button> : null}
           <div className="settings-divider" />
           <div className="settings-section-heading"><p className="eyebrow">{t('settings.intelligenceEyebrow')}</p><h2>{t('settings.brainServer')}</h2></div>
           <label className="capture-field">
@@ -671,7 +633,6 @@ export function App({ surface }: { surface: ChromeSurface }) {
             <span><strong>{t('settings.developerMode')}</strong>{t('settings.developerModeDescription')}</span>
           </label>
           <button className="primary-button" type="button" onClick={() => void saveSettings()}><Check size={17} />{t('settings.save')}</button>
-          {apiToken ? <button className="danger-button" type="button" onClick={() => void clearApiToken()}>{t('settings.deleteApiToken')}</button> : null}
           {brainApiToken ? <button className="danger-button" type="button" onClick={() => void clearBrainApiToken()}>{t('settings.deleteBrainToken')}</button> : null}
           {data.sync.outbox.length > 0 ? <button className="secondary-button" type="button" onClick={() => void retryPending()}><Cloud size={17} />{t('settings.retryPending', { count: data.sync.outbox.length })}</button> : null}
         </section>

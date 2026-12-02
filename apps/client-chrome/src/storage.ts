@@ -324,7 +324,7 @@ export function isLocalContextServerUrl(endpointUrl: string): boolean {
   }
 }
 
-function inferMode(endpointUrl: string): DeploymentMode {
+export function inferMode(endpointUrl: string): DeploymentMode {
   return endpointUrl === '' || isLocalContextServerUrl(endpointUrl) ? 'local' : 'cloudflare'
 }
 

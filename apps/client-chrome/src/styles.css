@@ -50,14 +50,6 @@ button { cursor: pointer; }
 .settings-divider { height: 1px; margin: 24px 0 20px; background: #3a3c3e; }
 .settings-section-heading { margin-bottom: 14px; }
 .settings-section-heading h2 { margin: 3px 0 0; color: #f1f1f1; font-size: 17px; }
-.mode-option span { display: grid; gap: 4px; }
-.mode-option strong { color: #f1f3f5; font-size: 14px; }
-.mode-option small { color: #b7bdc7; font-size: 12px; line-height: 1.45; }
-.mode-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.mode-option { display: grid; grid-template-columns: 18px 18px minmax(0, 1fr); gap: 8px; align-items: start; min-width: 0; padding: 11px; border: 1px solid #484a4c; border-radius: 10px; background: #242526; color: #bfc3c6; cursor: pointer; }
-.mode-option.is-selected { border-color: #83a9df; background: #293444; color: #e8f1ff; }
-.mode-option input { width: 15px; height: 15px; margin: 1px 0 0; accent-color: #dce6f8; }
-.mode-option > svg { margin-top: 1px; color: #9fc4ff; }
 .connection-status { margin: 10px 0 0; padding: 10px 11px; border: 1px solid #4c627f; border-radius: 9px; background: #242d39; color: #cde0fb; font-size: 12px; line-height: 1.45; }
 .settings-conflict { display: grid; gap: 9px; margin: -10px 0 18px; padding: 11px; border: 1px solid #7a6535; border-radius: 9px; background: #352d20; color: #f0d79a; font-size: 12px; line-height: 1.45; }
 .settings-conflict button { justify-self: start; padding: 0; border: 0; background: transparent; color: #ffe4a3; font-size: 12px; font-weight: 750; text-decoration: underline; text-underline-offset: 3px; }
