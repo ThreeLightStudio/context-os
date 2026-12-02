@@ -19,7 +19,10 @@ button { cursor: pointer; }
 .source-row strong { margin-top: 5px; color: #f1f1f1; font-size: 14px; }
 .source-row code { margin-top: 4px; color: #a0a2a4; font-size: 12px; }
 .page-notes { margin-top: 20px; border-top: 1px solid #3a3c3e; }
-.page-notes h2 { margin: 14px 0 4px; color: #9fc4ff; font-size: 12px; font-weight: 700; letter-spacing: .02em; }
+.page-notes-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 14px 0 4px; }
+.page-notes-copy { display: inline-flex; align-items: center; gap: 5px; flex: none; min-height: 28px; padding: 0 9px; border: 1px solid #46484a; border-radius: 8px; background: #292a2c; color: #d9dbdd; font-size: 12px; font-weight: 650; }
+.page-notes-copy:hover { border-color: #9fc4ff; color: #e5efff; }
+.page-notes h2 { margin: 0; color: #9fc4ff; font-size: 12px; font-weight: 700; letter-spacing: .02em; }
 .page-notes ol { display: grid; margin: 0; padding: 0; list-style: none; }
 .page-notes li { min-width: 0; padding: 12px 0; border-bottom: 1px solid #323436; }
 .page-notes li:last-child { border-bottom: 0; }

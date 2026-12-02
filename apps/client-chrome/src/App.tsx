@@ -18,7 +18,7 @@ import type { LocalePreference } from './i18n'
 import { flushOutbox } from './outboxSync'
 import { closeSidePanelOnToggle } from './sidePanelToggle'
 import { loadDrafts, loadLocalePreference, loadStoredSettings, saveLocalePreference, subscribeToLocalePreferenceChanges, subscribeToStoredSettingsChanges, updateAppData, updateDrafts, updateStoredSettings } from './storage'
-import { copyTextToClipboard, filterThoughtsForCopy, formatThoughtsForClipboard, getThoughtCopyRange } from './thoughtExport'
+import { copyTextToClipboard, filterThoughtsForCopy, formatPageNotesForClipboard, formatThoughtsForClipboard, getThoughtCopyRange } from './thoughtExport'
 import type { ActiveTab, AppData, CaptureOutboxItem, ChromeSurface, PageMemo } from './types'
 import type { ThoughtCopyRange } from './thoughtExport'
 
@@ -612,6 +612,17 @@ export function App({ surface }: { surface: ChromeSurface }) {
     }
   }
 
+  /** Copies the memos listed under the input, including those not yet sent to the server. */
+  const copyPageNotes = async () => {
+    if (!activeTab || currentPageNotes.length === 0) return
+    try {
+      await copyTextToClipboard(formatPageNotesForClipboard(currentPageNotes, { title: activeTab.title, url: activeTab.url }, locale), locale)
+      setStatus(t('capture.copyPageNotesSuccess', { count: currentPageNotes.length }))
+    } catch (error) {
+      setStatus(error instanceof Error ? t('thoughts.copyErrorWithReason', { error: error.message }) : t('thoughts.copyError'))
+    }
+  }
+
   if (storageLoadState === 'error') {
     return (
       <main className="capture-shell">
@@ -830,7 +841,10 @@ export function App({ surface }: { surface: ChromeSurface }) {
           <p className="shortcut">{t('capture.shortcut')}</p>
           {currentPageNotes.length > 0 ? (
             <section className="page-notes" aria-labelledby="page-notes-title">
-              <h2 id="page-notes-title">{t('capture.pageNotes', { count: currentPageNotes.length })}</h2>
+              <div className="page-notes-heading">
+                <h2 id="page-notes-title">{t('capture.pageNotes', { count: currentPageNotes.length })}</h2>
+                <button className="page-notes-copy" type="button" onClick={() => void copyPageNotes()}><Copy size={13} aria-hidden="true" />{t('capture.copyPageNotes')}</button>
+              </div>
               <ol>
                 {currentPageNotes.map((pageNote) => (
                   <li key={pageNote.id}>

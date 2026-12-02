@@ -1,6 +1,7 @@
 import type { RemoteCapture } from './contextCapture'
 import { createI18n } from './i18n'
 import type { Locale } from './i18n'
+import { formatMediaTime } from './pageNotes'
 
 export type ThoughtCopyRange = 'today' | 'week' | 'month' | 'custom' | 'all'
 
@@ -75,16 +76,80 @@ export function filterThoughtsForCopy(captures: RemoteCapture[], range: ThoughtD
     .sort((a, b) => new Date(a.recordedAt).getTime() - new Date(b.recordedAt).getTime())
 }
 
-export function formatThoughtsForClipboard(captures: RemoteCapture[], label: string, locale: Locale = 'ko') {
+export type ClipboardFormatOptions = {
+  /** IANA time zone the times are shown in; defaults to this computer's. */
+  timeZone?: string
+  /** The moment used to work out the UTC offset (it differs with daylight saving). */
+  now?: Date
+}
+
+/** "Time zone: GMT+9 (Asia/Seoul)" — so pasted memo times can be read without guessing. */
+export function formatTimeZoneLine(locale: Locale = 'ko', options: ClipboardFormatOptions = {}) {
+  const { t } = createI18n(locale)
+  const now = options.now ?? new Date()
+  let zone = options.timeZone ?? ''
+  let offset = 'GMT'
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', { ...(zone ? { timeZone: zone } : {}), timeZoneName: 'shortOffset' })
+    offset = formatter.formatToParts(now).find((part) => part.type === 'timeZoneName')?.value ?? offset
+    zone = zone || formatter.resolvedOptions().timeZone
+  } catch {
+    // An unknown zone name still gets printed; only the offset is lost.
+  }
+  return t('thoughts.clipboardTimeZone', { value: zone ? `${offset} (${zone})` : offset })
+}
+
+export function formatThoughtsForClipboard(captures: RemoteCapture[], label: string, locale: Locale = 'ko', options: ClipboardFormatOptions = {}) {
   const { t, formatDate } = createI18n(locale)
-  const heading = [t('thoughts.clipboardTitle'), t('thoughts.clipboardRange', { label }), t('thoughts.clipboardCount', { count: captures.length })].join('\n')
+  const heading = [t('thoughts.clipboardTitle'), t('thoughts.clipboardRange', { label }), t('thoughts.clipboardCount', { count: captures.length }), formatTimeZoneLine(locale, options)].join('\n')
   if (captures.length === 0) return `${heading}\n\n${t('thoughts.clipboardEmpty')}`
 
   const entries = captures.map((capture) => {
     const browser = capture.data.context?.browser
     const source = [browser?.title ? t('thoughts.clipboardSource', { title: browser.title }) : '', browser?.url ? t('thoughts.clipboardUrl', { url: browser.url }) : ''].filter(Boolean)
-    return ['---', formatDate(new Date(capture.recordedAt), { dateStyle: 'medium', timeStyle: 'short' }), capture.data.content, ...source].join('\n')
+    return ['---', formatDate(new Date(capture.recordedAt), { dateStyle: 'medium', timeStyle: 'short', ...(options.timeZone ? { timeZone: options.timeZone } : {}) }), capture.data.content, ...source].join('\n')
   })
+  return [heading, ...entries].join('\n\n')
+}
+
+function recordedTime(capture: RemoteCapture) {
+  const time = new Date(capture.recordedAt).getTime()
+  return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time
+}
+
+/**
+ * Plain text for pasting the memos of one page somewhere else: the page once at
+ * the top, then the memos in the order they were written. Quotes are prefixed
+ * with "> " on every line.
+ */
+export function formatPageNotesForClipboard(
+  notes: RemoteCapture[],
+  page: { title?: string; url: string },
+  locale: Locale = 'ko',
+  options: ClipboardFormatOptions = {}
+) {
+  const { t, formatDate } = createI18n(locale)
+  const title = page.title?.trim()
+  const heading = [
+    t('thoughts.clipboardTitle'),
+    ...(title ? [t('thoughts.clipboardPage', { title })] : []),
+    t('thoughts.clipboardUrl', { url: page.url }),
+    t('thoughts.clipboardCount', { count: notes.length }),
+    formatTimeZoneLine(locale, options)
+  ].join('\n')
+  if (notes.length === 0) return `${heading}\n\n${t('thoughts.clipboardPageEmpty')}`
+
+  const entries = [...notes]
+    .sort((a, b) => recordedTime(a) - recordedTime(b) || a.id.localeCompare(b.id))
+    .map((note) => {
+      const browser = note.data.context?.browser
+      const time = formatDate(new Date(note.recordedAt), { dateStyle: 'medium', timeStyle: 'short', ...(options.timeZone ? { timeZone: options.timeZone } : {}) })
+      const header = browser?.mediaTimeSeconds !== undefined ? `${time} · ${t('thoughts.clipboardMediaTime', { time: formatMediaTime(browser.mediaTimeSeconds) })}` : time
+      const quote = browser?.selectedText?.trim()
+        ? browser.selectedText.trim().split(/\r?\n/).map((line) => line.trim() ? `> ${line}` : '>')
+        : []
+      return ['---', header, ...quote, note.data.content].join('\n')
+    })
   return [heading, ...entries].join('\n\n')
 }
 
