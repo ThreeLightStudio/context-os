@@ -1,4 +1,6 @@
 import { DEFAULT_BRAIN_SERVER_URL } from './config'
+import { normalizeDrafts } from './drafts'
+import type { DraftMap } from './drafts'
 import { normalizeLocalePreference } from './i18n'
 import type { LocalePreference } from './i18n'
 import type { AppData, CaptureOutboxItem, DeploymentMode, PageMemo, SyncState } from './types'
@@ -8,6 +10,8 @@ const API_TOKEN_STORAGE_KEY = 'contextShelf:api-token:v1'
 const BRAIN_API_TOKEN_STORAGE_KEY = 'contextShelf:brain-api-token:v1'
 const LOCALE_PREFERENCE_STORAGE_KEY = 'contextShelf:locale-preference:v1'
 const SYNC_STATE_STORAGE_KEY = 'contextShelf:sync-state:v1'
+/** Unsaved memos by page: `{ version: 1, drafts: { [normalizedUrl]: { text, updatedAt } } }`. Separate from AppData. */
+const DRAFTS_STORAGE_KEY = 'contextShelf:drafts:v1'
 /** How the stored API token was obtained; decides whether disconnecting may revoke it on the server. */
 const API_TOKEN_SOURCE_STORAGE_KEY = 'contextShelf:api-token-source:v1'
 /** The stored value as it was before the v4 migration (projects, sessions, license included). */
@@ -193,6 +197,26 @@ export async function updateAppData(mutate: (current: AppData) => AppData): Prom
     const current = (await loadStoredSettings()).data
     const next = mutate(current)
     if (next !== current) await saveAppData(next)
+    return next
+  })
+}
+
+export async function loadDrafts(): Promise<DraftMap> {
+  const raw = hasChromeStorage()
+    ? (await readChromeStorage([DRAFTS_STORAGE_KEY]))[DRAFTS_STORAGE_KEY]
+    : parseJson(readLocalStorage(DRAFTS_STORAGE_KEY))
+  return normalizeDrafts((raw as { drafts?: unknown } | null | undefined)?.drafts)
+}
+
+/** Read-modify-write on the drafts under the same lock as the app data, so surfaces do not overwrite each other. */
+export async function updateDrafts(mutate: (current: DraftMap) => DraftMap): Promise<DraftMap> {
+  return await withDataLock(async () => {
+    const current = await loadDrafts()
+    const next = mutate(current)
+    if (next === current) return current
+    const value = { version: 1, drafts: next }
+    if (hasChromeStorage()) await writeChromeStorage({ [DRAFTS_STORAGE_KEY]: value })
+    else writeLocalStorage({ [DRAFTS_STORAGE_KEY]: JSON.stringify(value) })
     return next
   })
 }

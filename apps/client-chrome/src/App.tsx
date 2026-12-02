@@ -8,6 +8,7 @@ import { connectionLabel, connectWithConnectionString, connectWithLogin, disconn
 import { looksLikeConnectionString, parseServerAddress } from './connectionString'
 import { createMemoCapture, deleteRemoteCapture, listRemoteCaptures } from './contextCapture'
 import type { RemoteCapture } from './contextCapture'
+import { getDraft, removeDraft, setDraft } from './drafts'
 import { filterLinkedThoughtsForUrl, LinkedThoughtsLoader } from './linkedThoughts'
 import { createI18n, resolveLocale } from './i18n'
 import { normalizeUrl } from './normalizeUrl'
@@ -16,13 +17,15 @@ import type { PageNote } from './pageNotes'
 import type { LocalePreference } from './i18n'
 import { flushOutbox } from './outboxSync'
 import { closeSidePanelOnToggle } from './sidePanelToggle'
-import { loadLocalePreference, loadStoredSettings, saveLocalePreference, subscribeToLocalePreferenceChanges, subscribeToStoredSettingsChanges, updateAppData, updateStoredSettings } from './storage'
+import { loadDrafts, loadLocalePreference, loadStoredSettings, saveLocalePreference, subscribeToLocalePreferenceChanges, subscribeToStoredSettingsChanges, updateAppData, updateDrafts, updateStoredSettings } from './storage'
 import { copyTextToClipboard, filterThoughtsForCopy, formatThoughtsForClipboard, getThoughtCopyRange } from './thoughtExport'
 import type { ActiveTab, AppData, CaptureOutboxItem, ChromeSurface, PageMemo } from './types'
 import type { ThoughtCopyRange } from './thoughtExport'
 
 type Screen = 'capture' | 'settings' | 'thoughts' | 'summary'
 type StorageLoadState = 'loading' | 'ready' | 'error'
+
+const DRAFT_SAVE_DELAY_MS = 400
 
 export function canCaptureOnUrl(url: string | undefined) {
   if (!url) return false
@@ -68,6 +71,9 @@ export function App({ surface }: { surface: ChromeSurface }) {
   const activeTabUrlRef = useRef<string | undefined>(undefined)
   const noteRef = useRef('')
   const savingRef = useRef(false)
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  /** True while the input holds edits that are not in the drafts store yet. */
+  const draftDirtyRef = useRef(false)
   const screenRef = useRef<Screen>('capture')
   const tRef = useRef(t)
   const settingsDirtyRef = useRef(false)
@@ -149,6 +155,46 @@ export function App({ surface }: { surface: ChromeSurface }) {
     setData(next)
     return next
   }, [])
+
+  /** Writes the input's text as the draft of a page (or removes it when blank). Never blocks typing or saving. */
+  const persistDraft = useCallback((url: string, text: string) => {
+    clearTimeout(draftTimerRef.current)
+    draftTimerRef.current = undefined
+    draftDirtyRef.current = false
+    const now = Date.now()
+    void updateDrafts((current) => setDraft(current, url, text, now)).catch(() => {})
+  }, [])
+
+  const clearDraft = useCallback((url: string) => {
+    clearTimeout(draftTimerRef.current)
+    draftTimerRef.current = undefined
+    draftDirtyRef.current = false
+    void updateDrafts((current) => removeDraft(current, url)).catch(() => {})
+  }, [])
+
+  const flushDraft = useCallback(() => {
+    const url = activeTabUrlRef.current
+    if (url && draftDirtyRef.current) persistDraft(url, noteRef.current)
+  }, [persistDraft])
+
+  const changeNote = (value: string) => {
+    setNote(value)
+    noteRef.current = value
+    draftDirtyRef.current = true
+    clearTimeout(draftTimerRef.current)
+    draftTimerRef.current = setTimeout(flushDraft, DRAFT_SAVE_DELAY_MS)
+  }
+
+  useEffect(() => {
+    // The panel can be closed at any moment: write what is typed as soon as it is hidden.
+    const onVisibilityChange = () => { if (document.visibilityState === 'hidden') flushDraft() }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('pagehide', flushDraft)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('pagehide', flushDraft)
+    }
+  }, [flushDraft])
 
   useEffect(() => surface === 'sidepanel' ? closeSidePanelOnToggle() : undefined, [surface])
 
@@ -260,13 +306,18 @@ export function App({ surface }: { surface: ChromeSurface }) {
         return
       }
       // The memo is safe on this device from here on; sending is best effort.
-      setNote('')
+      clearDraft(memo.url)
+      const currentUrl = activeTabUrlRef.current
+      if (!currentUrl || normalizeUrl(currentUrl) === normalizeUrl(memo.url)) {
+        setNote('')
+        noteRef.current = ''
+      }
       setStatus(t('capture.savedLocally'))
     } finally {
       savingRef.current = false
     }
     await syncPending('save')
-  }, [activeTab, data, note, syncPending, t, update])
+  }, [activeTab, clearDraft, data, note, syncPending, t, update])
 
   const markSettingsDirty = () => {
     settingsDirtyRef.current = true
@@ -454,14 +505,23 @@ export function App({ surface }: { surface: ChromeSurface }) {
     // draft and the visible memos, and only start over on a different page.
     const samePage = previousUrl !== undefined && normalizeUrl(previousUrl) === normalizeUrl(currentUrl)
     if (!samePage) {
-      if (previousUrl && noteRef.current) {
-        setNote('')
-        setStatus(t('thoughts.linkChanged'))
-      }
+      // Keep what was being written for the page left, and bring back what was
+      // written for the page arrived at.
+      if (previousUrl && draftDirtyRef.current) persistDraft(previousUrl, noteRef.current)
+      setNote('')
+      noteRef.current = ''
+      draftDirtyRef.current = false
       setLinkedThoughts([])
+      void loadDrafts().then((drafts) => {
+        const draft = getDraft(drafts, currentUrl, Date.now())
+        // Skip it when the user already typed, or moved on, while it loaded.
+        if (!draft || noteRef.current !== '' || activeTabUrlRef.current !== currentUrl) return
+        setNote(draft)
+        noteRef.current = draft
+      }).catch(() => {})
     }
     loadLinkedThoughtsForTab(currentUrl)
-  }, [activeTab?.url, linkedThoughtsLoader, loadLinkedThoughtsForTab, t])
+  }, [activeTab?.url, linkedThoughtsLoader, loadLinkedThoughtsForTab, persistDraft])
 
   const localNotes = useMemo(() => data ? localPageNotes(data) : [], [data])
   const currentPageNotes = useMemo(
@@ -761,7 +821,7 @@ export function App({ surface }: { surface: ChromeSurface }) {
             <textarea
               autoFocus
               value={note}
-              onChange={(event) => setNote(event.target.value)}
+              onChange={(event) => changeNote(event.target.value)}
               onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void saveCapture() } }}
               placeholder={t('capture.notePlaceholder')}
             />
