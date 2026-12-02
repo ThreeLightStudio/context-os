@@ -1,6 +1,6 @@
 import type { RemoteCapture } from './contextCapture'
 import { normalizeUrl } from './normalizeUrl'
-import type { AppData, CaptureOutboxItem, UrlMemory } from './types'
+import type { AppData } from './types'
 
 /**
  * One memo as the UI shows it, whether it lives only on this device, is still
@@ -11,35 +11,28 @@ export type PageNote = RemoteCapture & {
   local?: 'device' | 'pending'
 }
 
-function captureIdFor(memory: UrlMemory, outbox: CaptureOutboxItem[]) {
-  return memory.captureId ?? outbox.find((item) => item.memoryId === memory.id)?.capture.id
-}
-
 /** Memos stored on this device, shaped like server records so every list can share one renderer. */
-export function localPageNotes(data: Pick<AppData, 'memories'> & { sync: Pick<AppData['sync'], 'outbox'> }): PageNote[] {
+export function localPageNotes(data: Pick<AppData, 'memos'> & { sync: Pick<AppData['sync'], 'outbox'> }): PageNote[] {
   const pendingCaptureIds = new Set(data.sync.outbox.map((item) => item.capture.id))
-  return data.memories.map((memory) => {
-    const captureId = captureIdFor(memory, data.sync.outbox)
-    return {
-      id: captureId ?? memory.id,
-      recordedAt: memory.createdAt,
-      receivedAt: '',
-      local: captureId && pendingCaptureIds.has(captureId) ? 'pending' : 'device',
-      data: {
-        kind: 'capture',
-        content: memory.note,
-        source: { client: 'chrome' },
-        context: {
-          browser: {
-            url: memory.url,
-            ...(memory.title ? { title: memory.title } : {}),
-            ...(memory.selectedText ? { selectedText: memory.selectedText } : {}),
-            ...(memory.mediaTimeSeconds !== undefined ? { mediaTimeSeconds: memory.mediaTimeSeconds } : {})
-          }
+  return data.memos.map((memo) => ({
+    id: memo.id,
+    recordedAt: memo.createdAt,
+    receivedAt: '',
+    local: pendingCaptureIds.has(memo.id) ? 'pending' : 'device',
+    data: {
+      kind: 'capture',
+      content: memo.note,
+      source: { client: 'chrome' },
+      context: {
+        browser: {
+          url: memo.url,
+          ...(memo.title ? { title: memo.title } : {}),
+          ...(memo.selectedText ? { selectedText: memo.selectedText } : {}),
+          ...(memo.mediaTimeSeconds !== undefined ? { mediaTimeSeconds: memo.mediaTimeSeconds } : {})
         }
       }
     }
-  })
+  }))
 }
 
 function instant(value: string) {
@@ -47,7 +40,7 @@ function instant(value: string) {
   return Number.isNaN(time) ? value : String(time)
 }
 
-/** Memos saved before capture ids were kept locally can only be paired by what they say and when. */
+/** Memos migrated from schema v1–v3 may not know their capture id; pair those by what they say and when. */
 function contentKey(note: RemoteCapture) {
   return `${instant(note.recordedAt)}\n${note.data.content}`
 }
@@ -93,4 +86,18 @@ export function formatMediaTime(seconds: number): string {
 export function formatBadgeCount(count: number): string {
   if (count <= 0) return ''
   return count > 99 ? '99+' : String(count)
+}
+
+/**
+ * Where to go back to for a memo. A YouTube memo with a playback position
+ * reopens the video at that moment.
+ */
+export function noteOpenUrl(note: RemoteCapture): string | undefined {
+  const browser = note.data.context?.browser
+  if (!browser?.url) return undefined
+  const normalized = browser.normalizedUrl ?? normalizeUrl(browser.url)
+  if (browser.mediaTimeSeconds !== undefined && normalized.startsWith('https://www.youtube.com/watch?v=')) {
+    return `${normalized}&t=${Math.floor(browser.mediaTimeSeconds)}s`
+  }
+  return browser.url
 }

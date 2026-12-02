@@ -2,29 +2,42 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isLocalContextServerUrl, loadAppData, loadStoredSettings, normalizeData, saveStoredSettings, StorageAccessError, subscribeToStoredSettingsChanges } from '../src/storage'
 import type { AppData } from '../src/types'
 
-function legacyData(endpointUrl: string): Omit<AppData, 'schemaVersion' | 'sync'> & {
-  schemaVersion: 2
-  sync: { endpointUrl: string; brainEndpointUrl: string; outbox: AppData['sync']['outbox']; developerMode: boolean }
-} {
+type LegacyOutboxItem = { memoryId: string; capture: AppData['sync']['outbox'][number]['capture']; createdAt: string; lastError?: string }
+
+type LegacyMemory = {
+  id: string
+  projectId: string
+  url: string
+  domain: string
+  note: string
+  surface: string
+  createdAt: string
+  captureId?: string
+  title?: string
+  selectedText?: string
+  mediaTimeSeconds?: number
+}
+
+function legacyData(endpointUrl: string) {
   return {
-    schemaVersion: 2,
+    schemaVersion: 2 as const,
     activeProjectId: 'project-1',
     projects: [],
     sessions: [],
-    memories: [],
+    memories: [] as LegacyMemory[],
     license: { plan: 'free' },
     sync: {
       endpointUrl,
       brainEndpointUrl: 'http://127.0.0.1:17002',
-      outbox: [],
+      outbox: [] as LegacyOutboxItem[],
       developerMode: false
     }
   }
 }
 
-function versionOneData(): Omit<AppData, 'schemaVersion' | 'sync'> & { schemaVersion: 1 } {
+function versionOneData() {
   return {
-    schemaVersion: 1,
+    schemaVersion: 1 as const,
     activeProjectId: 'project-1',
     projects: [],
     sessions: [],
@@ -33,17 +46,139 @@ function versionOneData(): Omit<AppData, 'schemaVersion' | 'sync'> & { schemaVer
   }
 }
 
+function legacyMemory(id: string, overrides: Partial<LegacyMemory> = {}): LegacyMemory {
+  return {
+    id,
+    projectId: 'project-mapbridge',
+    url: 'https://example.com/article',
+    domain: 'example.com',
+    surface: 'Admin',
+    note: `note ${id}`,
+    createdAt: '2026-08-14T00:00:00.000Z',
+    ...overrides
+  }
+}
+
+function legacyOutboxItem(memoryId: string, captureId: string, title?: string): LegacyOutboxItem {
+  return {
+    memoryId,
+    capture: {
+      id: captureId,
+      recordedAt: '2026-08-14T00:00:00.000Z',
+      data: { kind: 'capture', content: `note ${memoryId}`, source: { client: 'chrome' }, context: { browser: { url: 'https://example.com/article', ...(title ? { title } : {}) } } }
+    },
+    createdAt: '2026-08-14T00:00:00.000Z',
+    lastError: 'Failed to fetch'
+  }
+}
+
+/** What a real v3 installation holds: demo seed rows plus the user's own memos and queue. */
+function versionThreeData() {
+  return {
+    schemaVersion: 3 as const,
+    activeProjectId: 'project-mapbridge',
+    projects: [{ id: 'project-mapbridge', name: 'MapBridge', color: '#3a7d5c', createdAt: '2026-08-01T00:00:00.000Z' }],
+    sessions: [{ id: 'session-1', projectId: 'project-mapbridge', name: 'Pricing QA', note: '', nextAction: '', createdAt: '2026-08-01T00:00:00.000Z', tabs: [] }],
+    memories: [
+      legacyMemory('memory-new', { captureId: '01983f0d-7b32-7b4d-8d5b-8ff24c3b1003', title: 'Video', selectedText: '인용', mediaTimeSeconds: 754, url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=754s' }),
+      legacyMemory('memory-queued'),
+      legacyMemory('memory-sent', { createdAt: '2026-08-10T00:00:00.000Z' }),
+      legacyMemory('memory-stripe-beta', { note: 'Use one-time beta license wording.' }),
+      legacyMemory('memory-stripe-launch', { note: 'Checkout URL goes in launch checklist.' })
+    ],
+    license: { plan: 'free' },
+    sync: {
+      mode: 'cloudflare' as const,
+      setupComplete: true,
+      endpointUrl: 'https://configured.example.workers.dev',
+      brainEndpointUrl: 'http://127.0.0.1:17002',
+      outbox: [legacyOutboxItem('memory-queued', '01983f0d-7b32-7b4d-8d5b-8ff24c3b1002', 'Article title')],
+      developerMode: true
+    }
+  }
+}
+
 describe('storage schema migration', () => {
-  it('starts new data in local mode without a Context Server URL', () => {
+  it('starts new data empty and on this device, without sample content', () => {
     const data = normalizeData(undefined)
-    expect(data.schemaVersion).toBe(3)
-    expect(data.sync).toMatchObject({ mode: 'local', setupComplete: false, endpointUrl: '' })
+    expect(data).toEqual({
+      schemaVersion: 4,
+      memos: [],
+      sync: { mode: 'local', endpointUrl: '', brainEndpointUrl: 'http://127.0.0.1:17002', outbox: [], developerMode: false }
+    })
   })
 
-  it('migrates v1 data to local setup without a server address', () => {
+  it('migrates v1 data to this device without a server address', () => {
     const data = normalizeData(versionOneData())
-    expect(data.sync).toMatchObject({ mode: 'local', setupComplete: false, endpointUrl: '' })
+    expect(data.schemaVersion).toBe(4)
+    expect(data.sync).toMatchObject({ mode: 'local', endpointUrl: '' })
     expect(data.sync.brainEndpointUrl).toBe('http://127.0.0.1:17002')
+  })
+
+  it('keeps every v3 memo and queued capture, and drops only the project scaffolding and demo rows', () => {
+    const data = normalizeData(versionThreeData())
+
+    expect(data.schemaVersion).toBe(4)
+    expect(Object.keys(data).sort()).toEqual(['memos', 'schemaVersion', 'sync'])
+    expect(data.memos).toEqual([
+      {
+        id: '01983f0d-7b32-7b4d-8d5b-8ff24c3b1003',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=754s',
+        title: 'Video',
+        note: 'note memory-new',
+        selectedText: '인용',
+        mediaTimeSeconds: 754,
+        createdAt: '2026-08-14T00:00:00.000Z'
+      },
+      // Still queued: the memo takes the id of its pending capture.
+      { id: '01983f0d-7b32-7b4d-8d5b-8ff24c3b1002', url: 'https://example.com/article', title: 'Article title', note: 'note memory-queued', createdAt: '2026-08-14T00:00:00.000Z' },
+      // Sent long ago: the capture id is no longer known, so the old id stays.
+      { id: 'memory-sent', url: 'https://example.com/article', note: 'note memory-sent', createdAt: '2026-08-10T00:00:00.000Z' }
+    ])
+    expect(data.sync).toEqual({
+      mode: 'cloudflare',
+      endpointUrl: 'https://configured.example.workers.dev',
+      brainEndpointUrl: 'http://127.0.0.1:17002',
+      outbox: [{
+        capture: versionThreeData().sync.outbox[0].capture,
+        createdAt: '2026-08-14T00:00:00.000Z',
+        lastError: 'Failed to fetch'
+      }],
+      developerMode: true
+    })
+  })
+
+  it('persists the migration once, keeps a backup of the original, and leaves tokens alone', async () => {
+    const original = versionThreeData()
+    const values: Record<string, unknown> = {
+      'contextShelf:v1': structuredClone(original),
+      'contextShelf:api-token:v1': 'ctx_preserved'
+    }
+    const writes: Record<string, unknown>[] = []
+    vi.stubGlobal('chrome', {
+      storage: {
+        local: {
+          get: (_keys: string[], callback: (items: Record<string, unknown>) => void) => callback(values),
+          set: (next: Record<string, unknown>, callback: () => void) => {
+            writes.push(next)
+            Object.assign(values, next)
+            callback()
+          }
+        }
+      }
+    })
+
+    const firstLoad = await loadStoredSettings()
+    const secondLoad = await loadStoredSettings()
+
+    expect(writes).toHaveLength(1)
+    expect(Object.keys(writes[0]).sort()).toEqual(['contextShelf:legacy-backup:v3', 'contextShelf:v1'])
+    expect(values['contextShelf:legacy-backup:v3']).toEqual(original)
+    expect(firstLoad.data.memos).toHaveLength(3)
+    expect(firstLoad.data.sync.outbox).toHaveLength(1)
+    expect(secondLoad.data).toEqual(firstLoad.data)
+    expect(firstLoad.apiToken).toBe('ctx_preserved')
+    expect(values['contextShelf:api-token:v1']).toBe('ctx_preserved')
   })
 
   it('keeps a stored workers.dev endpoint and API token across repeated loads', async () => {
@@ -67,26 +202,23 @@ describe('storage schema migration', () => {
     const firstLoad = await loadAppData()
     const secondLoad = await loadAppData()
 
-    expect(firstLoad.sync).toMatchObject({ mode: 'cloudflare', setupComplete: true, endpointUrl })
-    expect(secondLoad.sync).toMatchObject({ mode: 'cloudflare', setupComplete: true, endpointUrl })
+    expect(firstLoad.sync).toMatchObject({ mode: 'cloudflare', endpointUrl })
+    expect(secondLoad.sync).toMatchObject({ mode: 'cloudflare', endpointUrl })
     expect(values['contextShelf:api-token:v1']).toBe('ctx_preserved')
   })
 
-  it('keeps a user-configured Cloudflare endpoint and queued records', () => {
+  it('keeps a user-configured Cloudflare endpoint and queued records from v2', () => {
     const stored = legacyData('https://configured.example.workers.dev')
-    stored.sync.outbox.push({
-      memoryId: 'memory-1',
-      capture: {
-        id: '01983f0d-7b32-7b4d-8d5b-8ff24c3b1001',
-        recordedAt: '2026-08-14T00:00:00.000Z',
-        data: { kind: 'capture', content: 'keep me', source: { client: 'chrome' } }
-      },
-      createdAt: '2026-08-14T00:00:00.000Z'
-    })
+    stored.sync.outbox.push(legacyOutboxItem('memory-1', '01983f0d-7b32-7b4d-8d5b-8ff24c3b1001'))
 
     const data = normalizeData(stored)
-    expect(data.sync).toMatchObject({ mode: 'cloudflare', setupComplete: true, endpointUrl: 'https://configured.example.workers.dev' })
-    expect(data.sync.outbox).toHaveLength(1)
+    expect(data.sync).toMatchObject({ mode: 'cloudflare', endpointUrl: 'https://configured.example.workers.dev' })
+    expect(data.sync.outbox.map((item) => item.capture.id)).toEqual(['01983f0d-7b32-7b4d-8d5b-8ff24c3b1001'])
+  })
+
+  it('leaves v4 data untouched', () => {
+    const current = normalizeData(versionThreeData())
+    expect(normalizeData(structuredClone(current))).toEqual(current)
   })
 })
 

@@ -1,50 +1,31 @@
-import { sampleTabs } from './seed'
-import type { SavedTab } from './types'
-import { createId, getDomain, inferSurface } from './utils'
+import type { ActiveTab } from './types'
 
 function hasChromeTabs() {
   return typeof chrome !== 'undefined' && Boolean(chrome.tabs)
 }
 
-function toSavedTab(tab: chrome.tabs.Tab, index: number): SavedTab {
+/** Outside the extension (the Vite dev server) the page itself stands in for the tab. */
+function fallbackTab(): ActiveTab {
+  return { title: document.title, url: window.location.href }
+}
+
+function toActiveTab(tab: chrome.tabs.Tab): ActiveTab {
   const url = tab.url || 'chrome://newtab/'
-  return {
-    id: createId(`tab-${index}`),
-    ...(tab.id != null ? { tabId: tab.id } : {}),
-    title: tab.title || getDomain(url),
-    url,
-    domain: getDomain(url),
-    surface: inferSurface(url),
-    favIconUrl: tab.favIconUrl
-  }
+  return { ...(tab.id != null ? { tabId: tab.id } : {}), title: tab.title || url, url }
 }
 
-export async function getCurrentWindowTabs(): Promise<SavedTab[]> {
-  if (!hasChromeTabs()) return sampleTabs
-
-  const tabs = await new Promise<chrome.tabs.Tab[]>((resolve) => {
-    chrome.tabs.query({ currentWindow: true }, resolve)
-  })
-
-  const usableTabs = tabs.filter((tab) => Boolean(tab.url) && !tab.url?.startsWith('chrome://'))
-  return usableTabs.length > 0 ? usableTabs.map(toSavedTab) : sampleTabs
+export async function getActiveTab(): Promise<ActiveTab> {
+  if (!hasChromeTabs()) return fallbackTab()
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true })
+  return tabs[0] ? toActiveTab(tabs[0]) : fallbackTab()
 }
 
-export async function getActiveTab(): Promise<SavedTab> {
-  if (!hasChromeTabs()) return sampleTabs[0]
-
-  const tabs = await new Promise<chrome.tabs.Tab[]>((resolve) => {
-    chrome.tabs.query({ active: true, currentWindow: true }, resolve)
-  })
-
-  return tabs[0] ? toSavedTab(tabs[0], 0) : sampleTabs[0]
-}
-
-export function subscribeToActiveTab(onChange: (tab: SavedTab) => void): () => void {
+/** Follows the tab in view: switching tabs, navigating, and moving between windows. */
+export function subscribeToActiveTab(onChange: (tab: ActiveTab) => void): () => void {
   if (!hasChromeTabs()) return () => {}
 
-  const refresh = () => { void getActiveTab().then(onChange) }
-  const onUpdated = (tabId: number, changeInfo: chrome.tabs.TabChangeInfo) => {
+  const refresh = () => { void getActiveTab().then(onChange).catch(() => {}) }
+  const onUpdated = (_tabId: number, changeInfo: chrome.tabs.TabChangeInfo) => {
     if (changeInfo.url !== undefined || changeInfo.title !== undefined || changeInfo.status === 'complete') refresh()
   }
   const onFocusChanged = () => refresh()
@@ -56,19 +37,6 @@ export function subscribeToActiveTab(onChange: (tab: SavedTab) => void): () => v
     chrome.tabs.onActivated.removeListener(refresh)
     chrome.tabs.onUpdated.removeListener(onUpdated)
     chrome.windows?.onFocusChanged.removeListener(onFocusChanged)
-  }
-}
-
-export async function reopenTabs(tabs: SavedTab[]): Promise<void> {
-  if (!hasChromeTabs()) {
-    console.info('Context Shelf would reopen tabs:', tabs.map((tab) => tab.url))
-    return
-  }
-
-  for (const tab of tabs) {
-    await new Promise<chrome.tabs.Tab | undefined>((resolve) => {
-      chrome.tabs.create({ url: tab.url, active: false }, resolve)
-    })
   }
 }
 

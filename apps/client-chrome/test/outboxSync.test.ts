@@ -9,7 +9,6 @@ const TOKEN_KEY = 'contextShelf:api-token:v1'
 
 function outboxItem(id: string, createdAt: string): CaptureOutboxItem {
   return {
-    memoryId: `memory-${id}`,
     createdAt,
     capture: { id, recordedAt: createdAt, data: { kind: 'capture', content: `note ${id}`, source: { client: 'chrome' } } }
   }
@@ -20,7 +19,7 @@ function stubStorage(options: { endpointUrl?: string; apiToken?: string; outbox?
   const values: Record<string, unknown> = {
     [DATA_KEY]: {
       ...base,
-      sync: { ...base.sync, endpointUrl: options.endpointUrl ?? 'http://127.0.0.1:17001', setupComplete: true, outbox: options.outbox ?? [] }
+      sync: { ...base.sync, endpointUrl: options.endpointUrl ?? 'http://127.0.0.1:17001', outbox: options.outbox ?? [] }
     },
     [TOKEN_KEY]: options.apiToken ?? 'ctx_test'
   }
@@ -35,7 +34,7 @@ function stubStorage(options: { endpointUrl?: string; apiToken?: string; outbox?
       }
     }
   })
-  return { outbox: () => (values[DATA_KEY] as AppData).sync.outbox, memories: () => (values[DATA_KEY] as AppData).memories }
+  return { outbox: () => (values[DATA_KEY] as AppData).sync.outbox }
 }
 
 const ok: PostCaptureResult = { ok: true }

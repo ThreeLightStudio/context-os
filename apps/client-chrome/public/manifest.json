@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Context Shelf",
   "version": "0.1.0",
-  "description": "Capture and resume your digital work contexts.",
+  "description": "Write memos next to the page or video you are looking at.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt3iiGRlafTce/bH+OCxxWjGAQRlvWuJr5OBmO8EYBnQjcoBY9XylEWfzP8SPUMAjMu5NvRTq8/A/F/CqLHHUJq/oTEfyG+N0OfMP8kQScnnn/Ud0rVMkwwdMAWMtA6lAGh/tZbQErY4esN8l2ynU4lr68ukEb5jwWuj+KYXdUv+j6Gm+nppm1y/5dblu+lT3SlFwcDxDBU3fYGY53etvlnWmukzXrwYzIINpSQQLmWSq9PVLVzH9+3v2HsyH/qGctBCtRuv+wCws9m+YkSuYTHesgEBn73a6dUyZPWQCTM5KhTKnZq106zqTmlOeyhNmnjODaNzBUf3y3FDBvtwUsQIDAQAB",
   "action": {
     "default_title": "Context Shelf"

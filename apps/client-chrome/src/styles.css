@@ -50,15 +50,9 @@ button { cursor: pointer; }
 .settings-divider { height: 1px; margin: 24px 0 20px; background: #3a3c3e; }
 .settings-section-heading { margin-bottom: 14px; }
 .settings-section-heading h2 { margin: 3px 0 0; color: #f1f1f1; font-size: 17px; }
-.setup-icon { color: #9fc4ff; }
-.setup-intro { margin: -7px 0 18px; color: #c1c4c7; font-size: 14px; line-height: 1.55; }
-.setup-mode-grid { display: grid; gap: 10px; }
-.setup-mode-card { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 12px; width: 100%; padding: 15px; border: 1px solid #4b5a70; border-radius: 12px; background: #252b34; color: #dce6f8; text-align: left; }
-.setup-mode-card:hover { border-color: #8eb4e8; background: #2b3544; }
-.setup-mode-card > svg { margin-top: 2px; color: #9fc4ff; }
-.setup-mode-card span, .mode-option span { display: grid; gap: 4px; }
-.setup-mode-card strong, .mode-option strong { color: #f1f3f5; font-size: 14px; }
-.setup-mode-card small, .mode-option small { color: #b7bdc7; font-size: 12px; line-height: 1.45; }
+.mode-option span { display: grid; gap: 4px; }
+.mode-option strong { color: #f1f3f5; font-size: 14px; }
+.mode-option small { color: #b7bdc7; font-size: 12px; line-height: 1.45; }
 .mode-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .mode-option { display: grid; grid-template-columns: 18px 18px minmax(0, 1fr); gap: 8px; align-items: start; min-width: 0; padding: 11px; border: 1px solid #484a4c; border-radius: 10px; background: #242526; color: #bfc3c6; cursor: pointer; }
 .mode-option.is-selected { border-color: #83a9df; background: #293444; color: #e8f1ff; }

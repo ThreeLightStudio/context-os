@@ -1,4 +1,4 @@
-import type { BrowserContext, ContextCapture, SavedTab, UrlMemory } from './types'
+import type { BrowserContext, ContextCapture, PageMemo } from './types'
 
 export const MAX_CAPTURE_BYTES = 32 * 1024
 export const MAX_JSON_BYTES = 128 * 1024
@@ -24,18 +24,19 @@ function optional(value: string | undefined) {
   return value?.trim() || undefined
 }
 
-export function createUrlMemoryCapture(memory: UrlMemory, tab: Pick<SavedTab, 'url' | 'title'>): ContextCapture {
-  const content = memory.note.trim()
-  if (!content) throw new CaptureValidationError('Memory note must not be empty.')
+/** The record sent to the Context Server for a memo; it shares the memo's id. */
+export function createMemoCapture(memo: PageMemo): ContextCapture {
+  const content = memo.note.trim()
+  if (!content) throw new CaptureValidationError('Memo must not be empty.')
   if (byteLength(content) > MAX_CAPTURE_BYTES) {
-    throw new CaptureValidationError('Memory note exceeds the 32KB capture limit.')
+    throw new CaptureValidationError('Memo exceeds the 32KB capture limit.')
   }
 
-  const url = optional(tab.url)
-  const title = optional(tab.title)
-  const selectedText = optional(memory.selectedText)
-  const mediaTimeSeconds = typeof memory.mediaTimeSeconds === 'number' && Number.isFinite(memory.mediaTimeSeconds) && memory.mediaTimeSeconds >= 0
-    ? memory.mediaTimeSeconds
+  const url = optional(memo.url)
+  const title = optional(memo.title)
+  const selectedText = optional(memo.selectedText)
+  const mediaTimeSeconds = typeof memo.mediaTimeSeconds === 'number' && Number.isFinite(memo.mediaTimeSeconds) && memo.mediaTimeSeconds >= 0
+    ? memo.mediaTimeSeconds
     : undefined
   const browser: BrowserContext = {
     ...(url ? { url } : {}),
@@ -44,8 +45,8 @@ export function createUrlMemoryCapture(memory: UrlMemory, tab: Pick<SavedTab, 'u
     ...(mediaTimeSeconds !== undefined ? { mediaTimeSeconds } : {})
   }
   const capture: ContextCapture = {
-    id: crypto.randomUUID(),
-    recordedAt: memory.createdAt,
+    id: memo.id,
+    recordedAt: memo.createdAt,
     data: {
       kind: 'capture',
       content,

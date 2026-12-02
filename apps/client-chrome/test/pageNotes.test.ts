@@ -1,16 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { createUrlMemoryCapture } from '../src/contextCapture'
+import { createMemoCapture } from '../src/contextCapture'
 import type { RemoteCapture } from '../src/contextCapture'
-import { formatBadgeCount, formatMediaTime, isNoteForUrl, localPageNotes, mergePageNotes, pageNotesForUrl } from '../src/pageNotes'
-import type { CaptureOutboxItem, UrlMemory } from '../src/types'
+import { formatBadgeCount, formatMediaTime, isNoteForUrl, localPageNotes, mergePageNotes, noteOpenUrl, pageNotesForUrl } from '../src/pageNotes'
+import type { CaptureOutboxItem, PageMemo } from '../src/types'
 
-function memory(overrides: Partial<UrlMemory> = {}): UrlMemory {
+function memo(overrides: Partial<PageMemo> = {}): PageMemo {
   return {
-    id: 'memory-1',
-    projectId: 'project-1',
+    id: '00000000-0000-4000-8000-000000000001',
     url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-    domain: 'youtube.com',
-    surface: 'Admin',
     note: '여기 설명이 핵심',
     createdAt: '2026-12-01T10:00:00.000Z',
     ...overrides
@@ -21,17 +18,20 @@ function remote(id: string, recordedAt: string, content: string, browser: NonNul
   return { id, recordedAt, receivedAt: recordedAt, data: { kind: 'capture', content, source: { client: 'chrome' }, context: { browser } } }
 }
 
-function outboxFor(item: UrlMemory): CaptureOutboxItem {
-  const capture = createUrlMemoryCapture(item, { url: item.url, title: item.title ?? '' })
-  return { memoryId: item.id, capture: { ...capture, id: item.captureId ?? capture.id }, createdAt: item.createdAt }
+function outboxFor(item: PageMemo): CaptureOutboxItem {
+  return { capture: createMemoCapture(item), createdAt: item.createdAt }
 }
 
-describe('createUrlMemoryCapture', () => {
-  it('attaches the selected text and the playback position to the capture', () => {
-    const capture = createUrlMemoryCapture(
-      memory({ selectedText: '  인용한 문장  ', mediaTimeSeconds: 754 }),
-      { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=754s', title: 'Video' }
-    )
+describe('createMemoCapture', () => {
+  it('shares the memo id and attaches the page, selected text, and playback position', () => {
+    const capture = createMemoCapture(memo({
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=754s',
+      title: 'Video',
+      selectedText: '  인용한 문장  ',
+      mediaTimeSeconds: 754
+    }))
+    expect(capture.id).toBe('00000000-0000-4000-8000-000000000001')
+    expect(capture.recordedAt).toBe('2026-12-01T10:00:00.000Z')
     expect(capture.data.context?.browser).toEqual({
       url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=754s',
       title: 'Video',
@@ -41,19 +41,23 @@ describe('createUrlMemoryCapture', () => {
   })
 
   it('omits page context that could not be read', () => {
-    const capture = createUrlMemoryCapture(memory({ mediaTimeSeconds: Number.NaN }), { url: 'https://example.com/a', title: '' })
+    const capture = createMemoCapture(memo({ url: 'https://example.com/a', mediaTimeSeconds: Number.NaN }))
     expect(capture.data.context?.browser).toEqual({ url: 'https://example.com/a' })
+  })
+
+  it('rejects an empty memo', () => {
+    expect(() => createMemoCapture(memo({ note: '   ' }))).toThrow('must not be empty')
   })
 })
 
 describe('page notes', () => {
   it('shows device memos, including unsent ones, in the shape of server records', () => {
-    const pending = memory({ id: 'memory-2', captureId: '11111111-1111-4111-8111-111111111111', mediaTimeSeconds: 12, selectedText: '문장', title: 'Video' })
-    const notes = localPageNotes({ memories: [pending, memory()], sync: { outbox: [outboxFor(pending)] } })
+    const pending = memo({ id: '11111111-1111-4111-8111-111111111111', mediaTimeSeconds: 12, selectedText: '문장', title: 'Video' })
+    const notes = localPageNotes({ memos: [pending, memo()], sync: { outbox: [outboxFor(pending)] } })
 
     expect(notes.map((note) => [note.id, note.local])).toEqual([
       ['11111111-1111-4111-8111-111111111111', 'pending'],
-      ['memory-1', 'device']
+      ['00000000-0000-4000-8000-000000000001', 'device']
     ])
     expect(notes[0].data.context?.browser).toEqual({ url: pending.url, title: 'Video', selectedText: '문장', mediaTimeSeconds: 12 })
   })
@@ -70,9 +74,9 @@ describe('page notes', () => {
   })
 
   it('merges device and server memos by id without duplicates, newest first', () => {
-    const synced = memory({ id: 'memory-synced', captureId: '22222222-2222-4222-8222-222222222222', createdAt: '2026-12-01T10:00:00.000Z' })
-    const unsent = memory({ id: 'memory-unsent', captureId: '33333333-3333-4333-8333-333333333333', note: '아직 안 보낸 메모', createdAt: '2026-12-01T11:00:00.000Z' })
-    const local = localPageNotes({ memories: [unsent, synced], sync: { outbox: [outboxFor(unsent)] } })
+    const synced = memo({ id: '22222222-2222-4222-8222-222222222222', createdAt: '2026-12-01T10:00:00.000Z' })
+    const unsent = memo({ id: '33333333-3333-4333-8333-333333333333', note: '아직 안 보낸 메모', createdAt: '2026-12-01T11:00:00.000Z' })
+    const local = localPageNotes({ memos: [unsent, synced], sync: { outbox: [outboxFor(unsent)] } })
     const server = [
       remote('22222222-2222-4222-8222-222222222222', '2026-12-01T10:00:00.000Z', synced.note, { url: synced.url, normalizedUrl: synced.url }),
       remote('44444444-4444-4444-8444-444444444444', '2026-11-30T09:00:00.000Z', 'Raycast에서 쓴 메모', { url: synced.url })
@@ -89,11 +93,19 @@ describe('page notes', () => {
     expect(merged[1].data.context?.browser?.normalizedUrl).toBe(synced.url)
   })
 
-  it('pairs a memo saved before capture ids were kept with its server record', () => {
-    const legacy = memory({ createdAt: '2026-08-01T09:00:00.000+09:00' })
+  it('pairs a memo migrated without its capture id with its server record', () => {
+    const legacy = memo({ id: 'memory-legacy', createdAt: '2026-08-01T09:00:00.000+09:00' })
     const server = [remote('55555555-5555-4555-8555-555555555555', '2026-08-01T00:00:00.000Z', legacy.note, { url: legacy.url })]
-    expect(mergePageNotes(localPageNotes({ memories: [legacy], sync: { outbox: [] } }), server).map((note) => note.id))
+    expect(mergePageNotes(localPageNotes({ memos: [legacy], sync: { outbox: [] } }), server).map((note) => note.id))
       .toEqual(['55555555-5555-4555-8555-555555555555'])
+  })
+
+  it('reopens a YouTube memo at the noted moment and other pages as they were', () => {
+    expect(noteOpenUrl(remote('a', '2026-12-01T00:00:00.000Z', 'x', { url: 'https://youtu.be/dQw4w9WgXcQ?si=abc', mediaTimeSeconds: 754.6 })))
+      .toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=754s')
+    expect(noteOpenUrl(remote('b', '2026-12-01T00:00:00.000Z', 'x', { url: 'https://example.com/a?utm_source=x#part', mediaTimeSeconds: 10 })))
+      .toBe('https://example.com/a?utm_source=x#part')
+    expect(noteOpenUrl(remote('c', '2026-12-01T00:00:00.000Z', 'x', {}))).toBeUndefined()
   })
 })
 
