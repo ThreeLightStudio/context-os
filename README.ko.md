@@ -27,7 +27,7 @@ pnpm --filter context-shelf build
 
 | 계층 | 추가하는 때 | 달라지는 점 |
 | --- | --- | --- |
-| [Context Server](apps/server-context/README.md) — Worker + D1, 로컬 또는 내 Cloudflare 계정 | 메모를 여러 기기에서 보거나 에이전트가 읽게 하고 싶을 때 | 확장은 여전히 기기에 먼저 저장한 뒤, 뒤에서 각 메모를 보내고 도착할 때까지 다시 시도합니다. 서버가 연결돼 있는 동안에는 보고 있는 탭의 URL을 **내** 서버에 조회해 그 페이지의 메모를 보여 줍니다. |
+| [Context Server](apps/server-context/README.md) — Worker + D1, 로컬 또는 내 Cloudflare 계정 | 메모를 여러 기기에서 보거나 에이전트가 읽게 하고 싶을 때 | `pnpm token:create`가 출력하는 한 줄(`서버주소#토큰`)을 붙여 넣어 연결합니다. 확장은 여전히 기기에 먼저 저장한 뒤, 뒤에서 각 메모를 보내고 도착할 때까지 다시 시도합니다. 서버가 연결돼 있는 동안에는 보고 있는 탭의 URL을 **내** 서버에 조회해 그 페이지의 메모를 보여 줍니다. |
 | [MCP 어댑터](apps/server-mcp/README.md) | 어떤 페이지에 내가 적은 것을 에이전트가 읽게 하고 싶을 때 | `get_page_notes`가 URL이나 제목으로 그 페이지의 메모를 돌려주고, `search_context`와 `get_recent_contexts`도 페이지·선택 문장·재생 시점을 포함합니다. 기본은 읽기 전용입니다. |
 
 로컬 Worker/D1 준비와 명시적인 원격 migration·배포 단계는 [설치 모드](docs/setup-modes.md)를 따르세요. 배포는 내 Cloudflare 계정에 직접 운영하는 구성이며 관리형 동기화 서비스가 아닙니다.
@@ -87,7 +87,7 @@ pnpm verify
 
 ### 예전 빌드에서 옮겨 올 때
 
-- manifest `key`가 없던 빌드는 설치 경로마다 확장 ID가 달랐습니다. Chrome 저장소는 ID에 묶이므로 ID가 고정된 빌드는 빈 기기 저장소로 시작합니다. 서버 주소와 token을 한 번 입력하세요. 서버에 동기화돼 있던 메모는 다시 보입니다.
+- manifest `key`가 없던 빌드는 설치 경로마다 확장 ID가 달랐습니다. Chrome 저장소는 ID에 묶이므로 ID가 고정된 빌드는 빈 기기 저장소로 시작합니다. 연결 문자열(`https://<Worker 주소>#ctx_<token>`)을 한 번 붙여 넣으세요. 서버에 동기화돼 있던 메모는 다시 보입니다.
 - 배포된 Context Server는 `ALLOWED_ORIGINS`에 고정 origin `chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb`를 허용해야 하고, 재생 시점이 붙은 메모를 받으려면 migration `0004`와 현재 Worker가 필요합니다. 그 전까지 해당 메모는 확장의 대기열에서 기다리며 사라지지 않습니다.
 - `normalizedUrl`이 생기기 전에 저장된 기록은 저장된 주소와 정확히 같을 때만 찾아집니다. 백필은 별도로 결정해야 하는 작업이며 [설치 모드](docs/setup-modes.md)에 설명되어 있습니다.
 

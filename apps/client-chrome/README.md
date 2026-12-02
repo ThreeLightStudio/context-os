@@ -60,15 +60,34 @@ Context Server의 `ALLOWED_ORIGINS`가 설치 경로와 무관하게 유지됩�
 되는 개인 키는 저장소에 두지 않습니다.
 
 > 이 `key`가 없던 예전 빌드는 ID가 달랐습니다. 예전 빌드의 Chrome 저장소는
-> 새 ID로 옮겨지지 않으므로, 서버 주소와 token은 한 번 다시 입력해야 합니다.
+> 새 ID로 옮겨지지 않으므로, 연결 문자열은 한 번 다시 붙여 넣어야 합니다.
 > 서버에 동기화돼 있던 메모는 그대로 다시 보입니다.
 
 ## 동기화 (선택)
 
-설정(톱니바퀴)에서 Context Server 주소와 read/write API token을 입력하면
-메모가 뒤에서 그 서버로도 전송됩니다. 로컬 `http://127.0.0.1:17001`과 배포한
-Cloudflare Worker 모두 가능합니다. 절차는
-[`docs/setup-modes.md`](../../docs/setup-modes.md)를 따르세요.
+설정(톱니바퀴)의 **연결 문자열** 칸에 한 줄을 붙여 넣으면 메모가 뒤에서 그
+서버로도 전송됩니다. 주소와 token을 따로 넣는 칸은 없습니다.
+
+```text
+<서버 주소>#<토큰>        예: https://context.example.com#ctx_<token>
+```
+
+- 이 줄은 `apps/server-context`의 `pnpm token:create`가 출력합니다. 이미 token이
+  있으면 서버 주소와 `#`로 이어 직접 만들어도 됩니다.
+- 붙여 넣는 즉시 형식을 검사해 저장하고, 서버에 한 번 요청해 결과(연결됨 /
+  토큰 거부 / 읽기 권한 없음 / 서버에 닿지 않음)를 보여 줍니다. 서버가 잠시
+  꺼져 있어도 연결은 저장되며 메모는 대기했다가 전송됩니다.
+- 형식이 틀리면(주소만 붙여 넣음, 토큰이 잘림, http(s)가 아님 등) 이유를 알려
+  주고 아무것도 저장하지 않습니다.
+- 붙여 넣은 값과 token은 화면에 다시 표시하지 않습니다. 연결된 뒤에는 서버
+  호스트만 보입니다.
+- **연결 해제**는 서버 주소와 token을 지웁니다. 메모와 전송 대기 항목은 기기에
+  남습니다.
+- 예전 방식(주소·token 따로 입력)으로 연결해 둔 설치는 저장 형식이 같아
+  그대로 연결된 상태로 동작합니다.
+
+로컬 `http://127.0.0.1:17001`과 배포한 Cloudflare Worker 모두 가능합니다.
+서버 준비 절차는 [`docs/setup-modes.md`](../../docs/setup-modes.md)를 따르세요.
 
 - 서버가 없거나 꺼져 있어도 저장은 막히지 않습니다. 보내지 못한 메모는 전송
   대기열(outbox)에 남습니다.
@@ -78,7 +97,6 @@ Cloudflare Worker 모두 가능합니다. 절차는
 - 서버가 연결돼 있으면 현재 탭의 메모 개수(배지)와 목록을 위해 **보고 있는
   탭의 URL을 내 Context Server로 조회**합니다. 서버를 연결하지 않으면 어떤
   URL도 기기 밖으로 나가지 않습니다.
-- token은 확장 프로그램 로컬 저장소에만 보관되며 화면에 표시하지 않습니다.
 
 ## 권한
 
@@ -148,5 +166,6 @@ pnpm --filter context-shelf verify     # typecheck + test + build
 - `src/App.tsx`: 사이드 패널·옵션 페이지 UI
 - `src/background.ts`: 아이콘 클릭/단축키, 전송 대기열 재시도, 배지
 - `src/storage.ts`: 저장소 schema와 마이그레이션, 잠금이 걸린 갱신
+- `src/connectionString.ts`, `src/connection.ts`: 연결 문자열 파싱과 연결/해제
 - `src/outboxSync.ts`: 대기열 전송과 백오프
 - `src/pageNotes.ts`, `src/normalizeUrl.ts`: 페이지 기준 묶기와 기기·서버 메모 병합

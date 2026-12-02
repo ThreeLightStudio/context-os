@@ -50,14 +50,25 @@ pnpm token:create -- --local --name local --read --write
 pnpm dev
 ```
 
-`token:create`가 한 번만 보여 주는 `ctx_…` token을 비밀번호 관리자에 보관합니다. Worker는 `http://127.0.0.1:17001`에서 실행되고, 로컬 D1 데이터는 `apps/server-context/.wrangler` 아래에 보관됩니다.
+`token:create`는 token과 **연결 문자열** 한 줄을 한 번만 출력합니다. 다시 볼 수 없으니 비밀번호 관리자에 보관합니다.
+
+```text
+Token:
+ctx_<token>
+
+Connection string (paste into Context Shelf settings):
+http://127.0.0.1:17001#ctx_<token>
+```
+
+연결 문자열의 형식은 `서버주소#토큰`입니다. 그 이상은 없으므로, 이미 가진 token과 서버 주소를 `#`로 이어 직접 만들어도 됩니다. Worker는 `http://127.0.0.1:17001`에서 실행되고, 로컬 D1 데이터는 `apps/server-context/.wrangler` 아래에 보관됩니다.
 
 ### 2) 확장 연결
 
-확장 **설정** → **이 기기** → `http://127.0.0.1:17001`과 방금 만든 token을 입력하고 **연결 확인 및 저장**을 실행합니다. 연결 전에 적어 둔 메모가 있으면 저장 즉시 뒤에서 전송됩니다.
+확장 **설정**의 **연결 문자열** 칸에 위 한 줄을 붙여 넣습니다. 붙여 넣는 즉시 형식을 검사해 저장하고 서버에 한 번 요청해 결과를 보여 줍니다. 형식이 틀리면 무엇이 틀렸는지 알려 주고 아무것도 저장하지 않습니다. 붙여 넣은 값과 token은 화면에 다시 표시되지 않습니다. 연결 전에 적어 둔 메모가 있으면 연결 즉시 뒤에서 전송됩니다. 연결을 끊으려면 같은 화면의 **연결 해제**를 누릅니다(메모와 전송 대기 항목은 기기에 남습니다).
 
 확인할 것:
 
+- 설정 화면에 "연결됨: 127.0.0.1:17001"이 표시됩니다.
 - 메모를 하나 남기면 "저장하고 Context Server에 동기화했습니다"가 표시됩니다.
 - `pnpm dev`를 멈춘 상태에서 메모를 남겨도 저장되고 "전송 대기" 표시가 붙습니다. 서버를 다시 켜면 1분 안팎(실패가 이어졌다면 최대 30분 간격)으로, 또는 설정의 **지금 보내기**로 전송됩니다.
 
@@ -95,13 +106,15 @@ pnpm exec wrangler d1 create db-context
 
 ### 3) 원격 migration, token, 배포
 
-아래 세 명령은 원격 D1 또는 Worker를 변경합니다.
+아래 세 명령은 원격 D1 또는 Worker를 변경합니다. 배포를 먼저 해야 Worker 주소를 알 수 있습니다.
 
 ```sh
 pnpm db:migrate:remote
-pnpm token:create -- --remote --name primary --read --write
 pnpm run deploy
+pnpm token:create -- --remote --name primary --read --write --url https://<배포 출력의 Worker 주소>
 ```
+
+`--url`(또는 환경 변수 `CONTEXT_SERVER_URL`)로 서버 주소를 주면 `token:create`가 연결 문자열까지 출력합니다. 배포된 Worker의 주소는 스크립트가 알 수 없으므로, 주지 않으면 token만 출력하고 조합 방법(`https://<Worker 주소>#ctx_<token>`)을 안내합니다. 원격 token의 주소 기본값은 없습니다. `--local`일 때만 `http://127.0.0.1:17001`을 기본으로 씁니다.
 
 배포 전후에는 다음을 확인합니다.
 
@@ -111,7 +124,7 @@ pnpm exec wrangler d1 migrations list db-context --remote
 pnpm token:list -- --remote
 ```
 
-배포 출력의 Worker URL과 생성 직후 한 번만 출력된 token을 확장 **설정** → **Cloudflare D1**에 입력하고 **연결 확인 및 저장**을 실행합니다.
+출력된 연결 문자열 한 줄을 확장 **설정**의 **연결 문자열** 칸에 붙여 넣습니다. 이미 token이 있다면 새로 만들 필요 없이 `https://<Worker 주소>#ctx_<token>`으로 직접 조합해 붙여 넣으면 됩니다. 기존 token은 그대로 유효합니다.
 
 ### 이미 배포해 둔 서버를 올릴 때
 
@@ -166,11 +179,11 @@ pnpm --filter server-mcp start
 
 ## 운영 안전 수칙
 
-- 실제 `wrangler.jsonc`, `.dev.vars`, `.env`, `ctx_…` token, `.wrangler` 데이터는 커밋하거나 공유하지 않습니다. 확장 ID를 고정하는 개인 키(`.pem`)도 저장소에 두지 않습니다. manifest에는 공개 키만 들어 있습니다.
+- 실제 `wrangler.jsonc`, `.dev.vars`, `.env`, `ctx_…` token, 연결 문자열(token이 들어 있습니다), `.wrangler` 데이터는 커밋하거나 공유하지 않습니다. 확장 ID를 고정하는 개인 키(`.pem`)도 저장소에 두지 않습니다. manifest에는 공개 키만 들어 있습니다.
 - 로컬 D1을 옮기거나 백업할 때는 `wrangler d1 export db-context --local`을 사용하고, 내보낸 데이터는 별도로 보호합니다.
 - Cloudflare에서 기기를 분실하거나 token이 노출되면 `pnpm token:revoke -- --remote --id <token-id>`로 즉시 폐기하고 새 token을 만듭니다.
 - 확장에 `저장된 설정을 열지 못했습니다`가 표시되면 **다시 시도**해 기존 Chrome 저장소를 보호하세요.
-- manifest `key`가 없던 예전 빌드는 확장 ID가 달라 Chrome 저장소가 분리돼 있습니다. 새 빌드에서는 서버 URL과 token을 한 번 다시 입력하고 **연결 확인 및 저장**을 실행하세요. 예전 빌드에 보내지 못한 메모가 남아 있다면, 그 빌드를 지우기 전에 서버를 연결해 전송을 끝내세요.
+- manifest `key`가 없던 예전 빌드는 확장 ID가 달라 Chrome 저장소가 분리돼 있습니다. 새 빌드에서는 연결 문자열(`https://<Worker 주소>#ctx_<token>`)을 한 번 붙여 넣으세요. 예전 빌드에 보내지 못한 메모가 남아 있다면, 그 빌드를 지우기 전에 서버를 연결해 전송을 끝내세요.
 
 ## 외부 진입점 운영 모델
 

@@ -27,7 +27,7 @@ The extension ID is pinned by the public `key` in the manifest (`khnemlddgmpikkl
 
 | Layer | Add it when | What changes |
 | --- | --- | --- |
-| [Context Server](apps/server-context/README.md) — Worker + D1, local or your own Cloudflare account | You want the memos on more than one device, or readable by an agent. | The extension still saves locally first, then sends each memo in the background and retries until it arrives. While a server is connected, the URL of the tab in view is looked up on **your** server to show that page's memos. |
+| [Context Server](apps/server-context/README.md) — Worker + D1, local or your own Cloudflare account | You want the memos on more than one device, or readable by an agent. | You connect by pasting one line, `<server address>#<token>`, which `pnpm token:create` prints. The extension still saves locally first, then sends each memo in the background and retries until it arrives. While a server is connected, the URL of the tab in view is looked up on **your** server to show that page's memos. |
 | [MCP adapter](apps/server-mcp/README.md) | You want an agent to read what you wrote about a page. | `get_page_notes` returns a page's memos by URL or title; `search_context` and `get_recent_contexts` include the page, selected text, and playback position. Read-only by default. |
 
 Follow [setup modes](docs/setup-modes.md) for the local Worker/D1 setup and for the explicit remote migration and deployment steps. Deploying is a self-hosted setup in your own Cloudflare account, not a managed synchronization service.
@@ -87,7 +87,7 @@ The root command runs repository tests and package lint, type, test, and build t
 
 ### Moving from an older build
 
-- Builds made before the manifest `key` existed had a different extension ID per install path. Chrome storage belongs to the ID, so the pinned build starts with empty device storage: enter the server address and token once. Memos that were synced to the server appear again.
+- Builds made before the manifest `key` existed had a different extension ID per install path. Chrome storage belongs to the ID, so the pinned build starts with empty device storage: paste the connection string (`https://<worker address>#ctx_<token>`) once. Memos that were synced to the server appear again.
 - A deployed Context Server must allow the pinned origin `chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb` in `ALLOWED_ORIGINS`, and needs migration `0004` and the current Worker before it accepts memos that carry a playback position. Until then such memos wait in the extension's outbox; nothing is lost.
 - Records stored before `normalizedUrl` existed are found only through their exact stored address. Backfilling them is a deliberate, separate decision; see [setup modes](docs/setup-modes.md).
 

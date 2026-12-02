@@ -42,7 +42,24 @@ pnpm dev
 
 This runs the Worker at the address Wrangler prints and creates a local D1 database under `.wrangler`.
 
-The token command prints the raw token once. Keep it outside the repository and use it in the API example below. Run it once per local database; repeated runs create additional tokens.
+The token command prints the raw token and a connection string once. Keep both outside the repository. Run it once per local database; repeated runs create additional tokens.
+
+### Connection string
+
+Clients connect with one line that joins the server address and a token:
+
+```text
+<server address>#<token>        e.g. https://context.example.com#ctx_<token>
+```
+
+Paste it into the **Connection string** field of the Context Shelf settings. That is the only way the extension is connected; it has no separate address and token fields.
+
+- The address is the `http`/`https` URL clients use to reach the Worker (a path prefix is allowed; credentials, a query, and a trailing slash are not). The token is exactly what `token:create` printed: `ctx_` followed by 43 URL-safe characters. Clients reject anything else instead of guessing.
+- The format carries nothing else, so a line can be written by hand from an address and a token you already hold. Existing tokens stay valid; nothing about tokens, the `api_tokens` table, or authentication changed.
+- `token:create` prints the line when it knows the address: `--url <server address>`, else the `CONTEXT_SERVER_URL` environment variable, else `http://127.0.0.1:17001` for a `--local` token. A deployed Worker's address is not recorded anywhere the script can read, so a `--remote` token without `--url` prints the token alone and how to build the line.
+- A connection string contains the token. Treat it exactly like one: it is printed once, never logged or written to a file by the script, and must not be committed or pasted into documentation.
+
+The token goes after `#` because a URL fragment is never sent to a server, should the line ever be opened as a link by mistake.
 
 For local Chrome extension testing, copy `.dev.vars.example` to `.dev.vars`. It allows the Context Shelf origin `chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb`; the extension ID is pinned by the public `key` in `apps/client-chrome/public/manifest.json`, so it is the same for every unpacked install. `.dev.vars` is ignored by Git. Native clients and command-line requests do not send an `Origin` header and do not need this setting.
 
@@ -95,13 +112,13 @@ The browser allow-list is configured with the comma-separated `ALLOWED_ORIGINS` 
 Token management is intentionally local-CLI-only; the public Worker does not expose an admin token API. The default target is the local D1 database. Use `--remote` only after authenticating Wrangler and applying migrations.
 
 ```sh
-pnpm token:create -- --remote --name desktop --read --write
+pnpm token:create -- --remote --name desktop --read --write --url https://<worker address>
 pnpm token:create -- --remote --name admin --read --write --delete
 pnpm token:list -- --remote
 pnpm token:revoke -- --remote --id <token-id>
 ```
 
-The create command prints the raw token once. Store it in the client or a password manager; it cannot be recovered from D1 after the command exits. Token lifetime is manual: revoke and replace a token when a device is lost or replaced.
+The create command prints the raw token once, with its connection string when `--url` (or `CONTEXT_SERVER_URL`) gives the Worker address. Store it in the client or a password manager; it cannot be recovered from D1 after the command exits. Token lifetime is manual: revoke and replace a token when a device is lost or replaced.
 
 Allowed browser metadata is `context.browser.url`, `title`, `selectedText` (the text selected on the page, up to 64KB), and `mediaTimeSeconds` (playback position of the page's video, a number of seconds from 0 to 1,000,000). The Worker adds `context.browser.normalizedUrl` itself whenever `url` is present; a client may send the field but its value is ignored and replaced. Desktop metadata is `activeApplication` and `windowTitle`; mobile metadata is `sharedUrl`, `sharedTitle`, and `captureSurface`.
 
@@ -118,8 +135,8 @@ The production resources are named `server-context` (Worker) and `db-context`
 4. Set `ALLOWED_ORIGINS` to the exact production browser origins (`chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb` for Context Shelf; `wrangler.jsonc.example` already carries it).
 5. Confirm the three Rate Limit namespace IDs in `wrangler.jsonc` are available in the account.
 6. Apply production migrations: `pnpm db:migrate:remote`.
-7. Create at least one remote token with `pnpm token:create -- --remote ...`.
-8. Deploy: `pnpm run deploy`.
+7. Deploy: `pnpm run deploy`, and note the Worker address it prints.
+8. Create at least one remote token with `pnpm token:create -- --remote ... --url <worker address>` and paste the printed connection string into the extension.
 9. Only then publish or reload the Chrome extension version that depends on the deployed API. An extension that sends `mediaTimeSeconds` to a Worker without migration `0004` and this validator gets `400` for those memos; they stay in its outbox and are sent automatically after the Worker is deployed.
 
 Do not run steps 6–8 against an unknown account or database. Before the first remote deployment, verify the account with `pnpm exec wrangler whoami`, review the `database_id`, and confirm that the migration target is `db-context`. A placeholder `database_id`, an empty production `ALLOWED_ORIGINS`, or an unconfirmed Rate Limit namespace is a stop condition.
