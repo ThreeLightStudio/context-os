@@ -78,6 +78,8 @@ export function App({ surface }: { surface: ChromeSurface }) {
   /** The quote shown above the input; `quoteText` mirrors it for rendering. */
   const quoteRef = useRef<QuotePreviewState>(UNREAD_QUOTE)
   const quoteReadSeqRef = useRef(0)
+  /** The preview read in flight, so a save started right after it waits for what will be shown. */
+  const quotePendingRef = useRef<Promise<void> | undefined>(undefined)
   const [quoteText, setQuoteText] = useState<string | undefined>(undefined)
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   /** True while the input holds edits that are not in the drafts store yet. */
@@ -210,14 +212,17 @@ export function App({ surface }: { surface: ChromeSurface }) {
   }, [])
 
   /** Reads the selection of the page in view once, to show what a memo saved now would quote. */
-  const refreshQuote = useCallback(async () => {
+  const refreshQuote = useCallback(() => {
     const tab = activeTabRef.current
-    if (!tab || screenRef.current !== 'capture' || !canCaptureOnUrl(tab.url)) return
+    if (!tab || screenRef.current !== 'capture' || !canCaptureOnUrl(tab.url)) return Promise.resolve()
     const readSeq = ++quoteReadSeqRef.current
     // Failing to read (chrome://, Web Store, …) just means there is nothing to show.
-    const context = await readPageContext(tab.tabId)
-    if (readSeq !== quoteReadSeqRef.current) return
-    setQuoteState(quoteAfterRead(quoteRef.current, context.selectedText))
+    const pending = readPageContext(tab.tabId).then((context) => {
+      if (readSeq !== quoteReadSeqRef.current) return
+      setQuoteState(quoteAfterRead(quoteRef.current, context.selectedText))
+    }).catch(() => {})
+    quotePendingRef.current = pending
+    return pending
   }, [setQuoteState])
 
   useEffect(() => {
@@ -235,8 +240,15 @@ export function App({ surface }: { surface: ChromeSurface }) {
 
   useEffect(() => {
     const onVisibilityChange = () => { if (document.visibilityState === 'visible') void refreshQuote() }
+    // Clicking anywhere in the panel after selecting on the page (the save
+    // button included) refreshes the preview, not only focusing the input.
+    const onWindowFocus = () => { void refreshQuote() }
     document.addEventListener('visibilitychange', onVisibilityChange)
-    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('focus', onWindowFocus)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('focus', onWindowFocus)
+    }
   }, [refreshQuote])
 
   useEffect(() => surface === 'sidepanel' ? closeSidePanelOnToggle() : undefined, [surface])
@@ -320,6 +332,8 @@ export function App({ surface }: { surface: ChromeSurface }) {
       // The video position is a bonus: pages that block script injection
       // return nothing and the memo is saved all the same. The quote is the one
       // shown in the preview; only when no preview was read is it read here.
+      // A preview read started by the click that triggered this save finishes first.
+      await quotePendingRef.current
       const pageContext = await readPageContext(activeTab.tabId)
       const selectedText = selectedTextForSave(quoteRef.current, pageContext.selectedText)
       const memo: PageMemo = {
