@@ -2,46 +2,47 @@
 
 로컬 서비스 포트 정책은 [`local-ports.md`](local-ports.md)를 따릅니다.
 
-Context OS는 두 가지 방식으로 실행할 수 있습니다. 둘 다 기록의 소유권은 사용자에게 있으며, API token과 실제 설정 파일은 저장소에 커밋하지 않습니다.
+Context OS의 기본 경로는 **Chrome 확장 하나**입니다. 메모는 항상 기기에 먼저 저장되고, 서버 동기화와 MCP는 필요할 때 얹는 선택 사항입니다.
 
-| 모드 | 적합한 경우 | 기록 위치 | Raycast 사용 |
+| 단계 | 필요한 경우 | 메모 위치 | 필요한 것 |
 | --- | --- | --- | --- |
-| 로컬 | 한 대의 컴퓨터에서 오프라인으로 사용 | Chrome 로컬 저장소 또는 로컬 Worker/D1 | 로컬 Worker/D1 연결 필요 |
-| Cloudflare D1 | Chrome과 Raycast를 함께 사용하거나 여러 기기에서 동기화 | 내 Cloudflare Worker + D1 | 배포한 Worker에 연결 |
+| 0. 확장만 (기본) | 한 브라우저에서 보면서 적기 | Chrome 확장 로컬 저장소 | 없음 |
+| 1. 로컬 Context Server | 로컬에서 MCP로 읽기, 동기화 동작 확인 | 기기 + 로컬 Worker/D1 | Wrangler |
+| 2. Cloudflare D1 동기화 | 여러 기기, 기기 밖 보관 | 기기 + 내 Cloudflare Worker/D1 | Cloudflare 계정 |
+| + MCP | 에이전트가 페이지의 메모를 읽기 | (서버의 기록을 읽기만 함) | 1 또는 2 |
 
-## 1. 완전 로컬: Chrome + Raycast + Worker/D1
+어느 단계에서도 메모 저장은 서버를 기다리지 않습니다. API token과 실제 설정 파일은 저장소에 커밋하지 않습니다.
 
-Chrome만 쓴다면 확장을 빌드한 뒤 첫 실행에서 **로컬로 시작**을 선택하면 됩니다. 이 경우 기록은 Chrome 확장 로컬 저장소에만 보관됩니다.
-
-Raycast와 같은 기록을 사용하려면 이 단계까지 진행해 로컬 Context Server와 로컬 D1을 실행합니다.
-
-### 1) 의존성 설치 및 Chrome 확장 ID 확인
+## 0. 확장만 사용 (기본)
 
 ```sh
 pnpm install
 pnpm --filter context-shelf build
 ```
 
-Chrome의 `chrome://extensions`에서 개발자 모드를 켜고 `apps/client-chrome/dist`를 압축 해제된 확장 프로그램으로 로드합니다. 확장 ID는 manifest의 공개 `key`로 고정되어 있어 어느 경로에서 로드해도 `khnemlddgmpikkldkjnicigkfgpfmakb`입니다.
+`chrome://extensions`에서 개발자 모드를 켜고 `apps/client-chrome/dist`를 압축 해제된 확장 프로그램으로 로드합니다. 툴바 아이콘을 누르면 사이드 패널이 열리고 바로 적을 수 있습니다. 고를 것도, 연결할 것도 없습니다.
 
-### 2) 로컬 Worker/D1 준비
+확장 ID는 manifest의 공개 `key`로 고정되어 있어 어느 경로에서 로드해도 `khnemlddgmpikkldkjnicigkfgpfmakb`입니다. 아래 단계의 `ALLOWED_ORIGINS`는 모두 이 값을 씁니다.
+
+사용법은 [Chrome 가이드](../apps/client-chrome/README.md)를 보세요.
+
+## 1. 로컬 Context Server (선택)
+
+### 1) 로컬 Worker/D1 준비
 
 ```sh
 cd apps/server-context
 cp wrangler.jsonc.example wrangler.jsonc
-```
-
-`.dev.vars.example`을 `.dev.vars`로 복사합니다. 고정된 확장 origin이 이미 들어 있습니다.
-
-```sh
 cp .dev.vars.example .dev.vars
 ```
+
+`.dev.vars`에는 고정된 확장 origin이 이미 들어 있습니다.
 
 ```dotenv
 ALLOWED_ORIGINS=chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb
 ```
 
-이 파일과 `wrangler.jsonc`에는 개인 설정이 들어갈 수 있으므로 Git에 추가하지 않습니다.
+`wrangler.jsonc`와 `.dev.vars`는 개인 설정이 들어갈 수 있어 Git이 무시합니다.
 
 ```sh
 pnpm db:migrate:local
@@ -49,30 +50,22 @@ pnpm token:create -- --local --name local --read --write
 pnpm dev
 ```
 
-`token:create`가 한 번만 보여 주는 `ctx_…` token을 비밀번호 관리자에 보관합니다. Worker는 기본적으로 `http://127.0.0.1:17001`에서 실행됩니다. 로컬 D1 데이터는 `apps/server-context/.wrangler` 아래에 보관됩니다.
+`token:create`가 한 번만 보여 주는 `ctx_…` token을 비밀번호 관리자에 보관합니다. Worker는 `http://127.0.0.1:17001`에서 실행되고, 로컬 D1 데이터는 `apps/server-context/.wrangler` 아래에 보관됩니다.
 
-### 3) 클라이언트 연결
+### 2) 확장 연결
 
-- Chrome 확장 → **연결 설정** → **로컬** → `http://127.0.0.1:17001`와 방금 만든 token을 입력하고 **연결 확인**을 실행합니다.
-- Raycast → **Context Settings** → **Edit Extension Preferences** → 같은 URL과 token을 입력합니다.
+확장 **설정** → **이 기기** → `http://127.0.0.1:17001`과 방금 만든 token을 입력하고 **연결 확인 및 저장**을 실행합니다. 연결 전에 적어 둔 메모가 있으면 저장 즉시 뒤에서 전송됩니다.
 
-Raycast 확장은 별도로 빌드·가져와야 합니다.
+확인할 것:
 
-```sh
-pnpm --filter context-os build
-```
+- 메모를 하나 남기면 "저장하고 Context Server에 동기화했습니다"가 표시됩니다.
+- `pnpm dev`를 멈춘 상태에서 메모를 남겨도 저장되고 "전송 대기" 표시가 붙습니다. 서버를 다시 켜면 1분 안팎(실패가 이어졌다면 최대 30분 간격)으로, 또는 설정의 **지금 보내기**로 전송됩니다.
 
-Raycast의 **Import Extension**으로 `apps/client-raycast/dist`를 가져온 뒤 Capture를 한 번 실행하고, Chrome의 **생각 전체 조회**에서 같은 기록이 보이는지 확인합니다.
-
-## 2. Cloudflare D1 동기화
+## 2. Cloudflare D1 동기화 (선택)
 
 이 흐름의 명령은 Cloudflare 계정의 상태를 바꿉니다. 데이터베이스 생성, 원격 migration, token 생성, 배포 전에 항상 계정과 대상 이름을 확인하세요.
 
-### 1) Chrome 확장 ID와 Cloudflare 계정 확인
-
-Cloudflare Worker의 CORS 허용 목록에는 정확한 Chrome 확장 origin이 필요합니다. 먼저 로컬 가이드의 1단계처럼 Chrome 확장을 빌드·로드하고 ID를 확인합니다.
-
-그 다음 Context Server 디렉터리에서 인증합니다.
+### 1) Cloudflare 계정 확인
 
 ```sh
 cd apps/server-context
@@ -98,7 +91,7 @@ pnpm exec wrangler d1 create db-context
 - `vars.ALLOWED_ORIGINS`: `chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb` (example 파일에 이미 들어 있는 고정 확장 origin)
 - 세 `ratelimits[*].namespace_id`: 계정에서 겹치지 않는 고유 namespace ID 세 개. POST, GET, DELETE에 각각 다른 값을 사용합니다.
 
-`database_id`와 rate-limit namespace ID가 placeholder가 아닌지, `ALLOWED_ORIGINS`가 실제 확장 ID와 정확히 일치하는지 다시 확인합니다.
+`database_id`와 rate-limit namespace ID가 placeholder가 아닌지 다시 확인합니다.
 
 ### 3) 원격 migration, token, 배포
 
@@ -118,27 +111,66 @@ pnpm exec wrangler d1 migrations list db-context --remote
 pnpm token:list -- --remote
 ```
 
-배포 출력의 Worker URL과 생성 직후 한 번만 출력된 token을 각각 Chrome의 **Cloudflare D1** 연결 설정과 Raycast Preferences에 입력합니다. 두 클라이언트에서 **연결 확인** 또는 Capture를 실행해 `401`/`403` 오류 없이 기록이 조회되는지 확인합니다.
+배포 출력의 Worker URL과 생성 직후 한 번만 출력된 token을 확장 **설정** → **Cloudflare D1**에 입력하고 **연결 확인 및 저장**을 실행합니다.
 
-## 선택 기능: 로컬 AI 요약
+### 이미 배포해 둔 서버를 올릴 때
 
-`server-brain`은 두 설치 모드의 필수 구성 요소가 아닙니다. Daily Summary를 쓰고 로컬 OpenAI 호환 모델 런타임(Ollama 등)을 이미 실행 중인 경우에만 설정합니다.
+기존 배포는 다음 세 가지를 맞춰야 새 확장과 온전히 동작합니다. 순서대로 진행하세요.
+
+1. **migration `0004` 적용**: `pnpm exec wrangler d1 migrations list db-context --remote`로 미적용 목록을 확인한 뒤 `pnpm db:migrate:remote`. 인덱스 하나를 추가할 뿐 기존 기록과 기존 인덱스는 건드리지 않습니다.
+2. **`ALLOWED_ORIGINS` 갱신**: 실제 `wrangler.jsonc`(또는 대시보드 변수)의 값을 `chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb`로 바꿉니다. 예전 빌드를 당분간 함께 쓴다면 쉼표로 둘 다 넣습니다.
+3. **Worker 배포**: `pnpm run deploy`. 새 Worker는 기록을 받을 때 `context.browser.normalizedUrl`을 직접 계산해 저장하고 `mediaTimeSeconds`를 받습니다.
+
+배포 전까지 새 확장이 겪는 일: origin이 허용되지 않아 전송이 실패하거나, 재생 시점이 붙은 메모가 `400`으로 거절됩니다. 어느 쪽이든 메모는 기기에 저장돼 있고 대기열에 남아 있다가 배포 후 자동으로 전송됩니다.
+
+### 예전 기록의 정규화 URL 백필 (결정 사항)
+
+`normalizedUrl`이 생기기 전에 저장된 기록은 저장된 주소가 요청한 주소(또는 그 정규화 형태)와 정확히 같을 때만 그 페이지의 메모로 찾아집니다. 예를 들어 `…watch?v=ID&t=30s`로 저장된 예전 기록은 `…watch?v=ID`를 볼 때 나오지 않습니다.
+
+모두 찾아지게 하려면 예전 기록의 `data`에 `context.browser.normalizedUrl`을 채워 넣는 백필이 필요합니다. 이 저장소에는 백필 스크립트가 없고, 자동으로 실행되지도 않습니다. 기록은 추가만 하는 것이 원칙이므로 기존 행을 수정하는 일은 다음을 정한 뒤 직접 수행해야 합니다.
+
+- 먼저 `wrangler d1 export db-context --remote`로 백업합니다.
+- 채우는 값은 반드시 `apps/server-context/src/normalizeUrl.ts`와 같은 규칙으로 계산합니다(SQL만으로는 계산할 수 없으므로 기록을 읽어 계산한 뒤 `json_set`으로 써야 합니다).
+- `url` 등 다른 필드는 바꾸지 않습니다. `normalizedUrl`은 서버가 파생하는 값이라 같은 기록의 재전송(idempotent retry) 판정에 영향을 주지 않습니다.
+
+백필하지 않아도 새로 쓰는 메모는 모두 정규화 기준으로 묶입니다.
+
+## MCP: 에이전트가 페이지의 메모 읽기 (선택)
+
+Context Server(1 또는 2)가 있어야 합니다. MCP는 HTTP로 Context API를 호출하며 D1에 직접 접근하지 않습니다.
 
 ```sh
-cp apps/server-brain/.env.example apps/server-brain/.env
-pnpm --filter server-brain build
-pnpm --filter server-brain start
+cp apps/server-mcp/.env.example apps/server-mcp/.env
+# CONTEXT_SERVER_URL, CONTEXT_SERVER_TOKEN 설정 (read 권한이면 충분합니다)
+pnpm --filter server-mcp build
+pnpm --filter server-mcp start
 ```
 
-`.env`의 `CONTEXT_SERVER_URL`과 `CONTEXT_SERVER_TOKEN`에는 위에서 선택한 로컬 또는 Cloudflare Context Server를 넣습니다. Chrome 확장 요청을 허용하려면 `BRAIN_ALLOWED_ORIGINS=chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb`도 설정합니다.
+기본은 읽기 전용입니다. `get_page_notes`에 URL이나 제목 일부를 주면 그 페이지의 메모 전체를 시간순으로 돌려줍니다. 도구 목록과 클라이언트 설정은 [MCP 가이드](../apps/server-mcp/README.md)에 있습니다.
+
+## 동결된 구성 요소
+
+다음은 삭제하지 않고 그대로 두지만 더 개발하지 않습니다. 필요하면 각 README의 절차로 지금처럼 쓸 수 있습니다.
+
+- **Raycast** ([`apps/client-raycast`](../apps/client-raycast/README.md)): `pnpm --filter context-os build` 후 Raycast의 **Import Extension**으로 `apps/client-raycast/dist`를 가져오고, **Context Settings**에 Context Server URL과 token을 입력합니다. Raycast로 남긴 기록은 같은 서버에 쌓이며 확장의 **전체 메모**에도 보입니다.
+- **음성 헬퍼** ([`apps/voice-capture`](../apps/voice-capture/README.md))
+- **Brain / Daily Summary** ([`apps/server-brain`](../apps/server-brain/README.md)): 로컬 OpenAI 호환 모델 런타임이 있을 때만 의미가 있습니다.
+
+  ```sh
+  cp apps/server-brain/.env.example apps/server-brain/.env
+  pnpm --filter server-brain build
+  pnpm --filter server-brain start
+  ```
+
+  `.env`의 `CONTEXT_SERVER_URL`과 `CONTEXT_SERVER_TOKEN`에 Context Server를 넣고, Chrome 확장 요청을 허용하려면 `BRAIN_ALLOWED_ORIGINS=chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb`도 설정합니다.
 
 ## 운영 안전 수칙
 
-- 실제 `wrangler.jsonc`, `.dev.vars`, `.env`, `ctx_…` token, `.wrangler` 데이터는 커밋하거나 공유하지 않습니다.
+- 실제 `wrangler.jsonc`, `.dev.vars`, `.env`, `ctx_…` token, `.wrangler` 데이터는 커밋하거나 공유하지 않습니다. 확장 ID를 고정하는 개인 키(`.pem`)도 저장소에 두지 않습니다. manifest에는 공개 키만 들어 있습니다.
 - 로컬 D1을 옮기거나 백업할 때는 `wrangler d1 export db-context --local`을 사용하고, 내보낸 데이터는 별도로 보호합니다.
 - Cloudflare에서 기기를 분실하거나 token이 노출되면 `pnpm token:revoke -- --remote --id <token-id>`로 즉시 폐기하고 새 token을 만듭니다.
-- 같은 Chrome 확장 ID에서는 패널·탭 전환 후에도 연결 설정이 유지됩니다. `저장된 설정을 열지 못했습니다`가 표시되면 새 모드를 선택하지 말고 **다시 시도**해 기존 Chrome 저장소를 보호하세요.
-- 이미 과거 버전에서 삭제된 Cloudflare URL이나 token은 복구할 수 없습니다. URL과 token을 한 번 다시 입력하고 **연결 확인 및 저장**을 실행하세요.
+- 확장에 `저장된 설정을 열지 못했습니다`가 표시되면 **다시 시도**해 기존 Chrome 저장소를 보호하세요.
+- manifest `key`가 없던 예전 빌드는 확장 ID가 달라 Chrome 저장소가 분리돼 있습니다. 새 빌드에서는 서버 URL과 token을 한 번 다시 입력하고 **연결 확인 및 저장**을 실행하세요. 예전 빌드에 보내지 못한 메모가 남아 있다면, 그 빌드를 지우기 전에 서버를 연결해 전송을 끝내세요.
 
 ## 외부 진입점 운영 모델
 

@@ -1,34 +1,16 @@
 # Context OS
 
-Open-source clients and a personal context server for capturing work context and retrieving it when you resume across environments.
+Write memos next to the web page or video you are looking at, and get them back later — in the browser, or through an agent.
 
-[한국어](README.ko.md) · [Setup modes](docs/setup-modes.md) · [Context API](apps/server-context/README.md) · [MCP adapter](apps/server-mcp/README.md) · [MIT](LICENSE)
+[한국어](README.ko.md) · [Chrome extension](apps/client-chrome/README.md) · [Setup modes](docs/setup-modes.md) · [Context API](apps/server-context/README.md) · [MCP adapter](apps/server-mcp/README.md) · [MIT](LICENSE)
 
-Save a thought next to a browser page, keep a project's browser session, or capture a short note from Raycast. When you return, retrieve the relevant records or use the optional MCP tools to read a saved decision or next step. Chrome can start without a server; sharing Context records with Raycast requires a Context API that both clients can reach.
+The unit is **the thing you were looking at**: one URL. Memos line up under it by time. There is no project, session, or category to pick first; writing one line and writing continuously while you watch are the same action in the same input. When you save, the extension attaches the page address and title, the text you had selected, and — when the page has a video — the playback position.
 
-**Context OS and [StateCarry](https://github.com/ThreeLightStudio/statecarry) solve different parts of returning to work.** Context OS provides capture clients, record storage, and retrieval interfaces. StateCarry analyzes selected project conversations and current project observations to help review a direction and next decision. This repository does not establish an automatic integration between the two.
+The default path is the Chrome extension on its own: memos are always saved on the device first. A Context Server (Cloudflare Worker + D1) and an MCP adapter are optional layers on top, for syncing across devices and for letting an agent read the memos of a page.
 
-## Choose where records live
+**Context OS does not try to resume your work.** Picking up where you left off — reviewing direction and the next decision — is what [StateCarry](https://github.com/ThreeLightStudio/statecarry) is for. Context OS only keeps what you wrote next to what you saw. This repository does not establish an automatic integration between the two.
 
-| Setup | Start here | Data boundary |
-| --- | --- | --- |
-| Chrome only | Build the extension and choose **Start locally** on first launch. | Browser work contexts stay in the extension's Chrome-local storage. Raycast cannot read that storage directly. |
-| Local Chrome + Raycast | Run `server-context` with Wrangler and local D1, then connect both clients with its URL and a device token. | Shared Context records live in local D1; Chrome's project/session state remains separate client storage. |
-| Your Cloudflare Worker + D1 | Configure and deploy your own Context Server, then connect clients to its URL with scoped device tokens. | Shared records leave the device for your Cloudflare deployment. This is a self-hosted setup, not a managed synchronization service. |
-
-Follow [setup modes](docs/setup-modes.md) for extension origins, token creation, local database setup, and the explicit remote migration/deployment steps. Sharing Context records through the API does not mean every browser-local project or session setting is synchronized.
-
-## Three boundaries to inspect
-
-| Decision | Practical consequence | Public evidence |
-| --- | --- | --- |
-| Keep Chrome-local persistence distinct from the Worker/D1 record store. | A server connection is an explicit data-location choice; another client does not gain access to Chrome storage. | [Chrome storage](https://github.com/ThreeLightStudio/context-os/blob/019e405264b241241fe2fc2bfb6766f450ff613c/apps/client-chrome/src/storage.ts) · [Client guide](apps/client-chrome/README.md) |
-| Validate small text records behind scoped device tokens. | An exact retry of the same record ID is idempotent; different content under that ID conflicts. Capture writes append records, while a separate `delete` scope permits removal. | [API implementation](https://github.com/ThreeLightStudio/context-os/blob/019e405264b241241fe2fc2bfb6766f450ff613c/apps/server-context/src/index.ts) · [Record validation](https://github.com/ThreeLightStudio/context-os/blob/019e405264b241241fe2fc2bfb6766f450ff613c/apps/server-context/src/record.ts) · [API fixtures](https://github.com/ThreeLightStudio/context-os/blob/019e405264b241241fe2fc2bfb6766f450ff613c/apps/server-context/test/index.test.ts) |
-| Keep MCP and Brain as optional services over the Context API. | MCP has no direct D1 access; its write mode appends revisions. Brain owns model calls and validates their output without duplicating the record database. | [MCP tools](https://github.com/ThreeLightStudio/context-os/blob/019e405264b241241fe2fc2bfb6766f450ff613c/apps/server-mcp/src/tools.ts) · [MCP fixtures](https://github.com/ThreeLightStudio/context-os/blob/019e405264b241241fe2fc2bfb6766f450ff613c/apps/server-mcp/test/tools.test.ts) · [Brain task runner](https://github.com/ThreeLightStudio/context-os/blob/019e405264b241241fe2fc2bfb6766f450ff613c/apps/server-brain/src/tasks/task-runner.ts) |
-
-The Context API accepts bounded text captures and supported metadata. It does not upload attachments, screenshots, HTML, or DOM content. Tokens are stored as hashes in D1; keep raw tokens, actual configuration, and captured data out of Git. See the [server contract](apps/server-context/README.md) for limits and permissions.
-
-## Start locally
+## Start: the extension alone
 
 The workspace pins pnpm **11.21.0** and uses Turborepo. From the repository root:
 
@@ -37,27 +19,28 @@ pnpm install
 pnpm --filter context-shelf build
 ```
 
-Load `apps/client-chrome/dist` as an unpacked extension at `chrome://extensions`, then choose local storage. See the [Chrome guide](apps/client-chrome/README.md).
+Load `apps/client-chrome/dist` as an unpacked extension at `chrome://extensions`. Click the toolbar icon to open the side panel, write, and press `⌘↵` / `Ctrl+↵`. That is the whole setup; nothing leaves the device. See the [Chrome guide](apps/client-chrome/README.md) for the shortcut, the toolbar badge, and what counts as the same page.
 
-For shared records with Raycast, continue with the [local Worker/D1 setup](docs/setup-modes.md). Its steps include copying `apps/server-context/wrangler.jsonc.example` to your private `wrangler.jsonc`, setting the exact extension origin in `.dev.vars`, applying **local** migrations, and creating a local read/write token. Build Raycast with `pnpm --filter context-os build`, import `apps/client-raycast/dist` using Raycast's **Import Extension**, and verify a capture in the actual client. See the [Raycast guide](apps/client-raycast/README.md).
+The extension ID is pinned by the public `key` in the manifest (`khnemlddgmpikkldkjnicigkfgpfmakb`), so its storage and its server origin do not change with the install path.
 
-Development commands from the root:
+## Optional layers
+
+| Layer | Add it when | What changes |
+| --- | --- | --- |
+| [Context Server](apps/server-context/README.md) — Worker + D1, local or your own Cloudflare account | You want the memos on more than one device, or readable by an agent. | The extension still saves locally first, then sends each memo in the background and retries until it arrives. While a server is connected, the URL of the tab in view is looked up on **your** server to show that page's memos. |
+| [MCP adapter](apps/server-mcp/README.md) | You want an agent to read what you wrote about a page. | `get_page_notes` returns a page's memos by URL or title; `search_context` and `get_recent_contexts` include the page, selected text, and playback position. Read-only by default. |
+
+Follow [setup modes](docs/setup-modes.md) for the local Worker/D1 setup and for the explicit remote migration and deployment steps. Deploying is a self-hosted setup in your own Cloudflare account, not a managed synchronization service.
 
 ```sh
-pnpm dev:chrome
-pnpm dev:raycast
-pnpm dev:server
-pnpm dev:brain
-pnpm --filter server-mcp dev
+pnpm dev:chrome                      # extension UI on the Vite dev server
+pnpm dev:server                      # Context Server on local D1 (needs the private wrangler.jsonc)
+pnpm --filter server-mcp dev         # MCP adapter over the Context API
 ```
 
-Run only the components your chosen mode needs. `server-context` requires its private configuration and local database setup first. Brain and MCP require their environment settings and dependencies below.
+### MCP in short
 
-## Optional services
-
-### MCP: read records or append revisions
-
-MCP calls the existing Context API over HTTP. Configure `CONTEXT_SERVER_URL` and `CONTEXT_SERVER_TOKEN` in the copied environment file:
+MCP calls the Context API over HTTP and has no direct D1 access. Configure `CONTEXT_SERVER_URL` and `CONTEXT_SERVER_TOKEN` in the copied environment file:
 
 ```sh
 cp apps/server-mcp/.env.example apps/server-mcp/.env
@@ -65,54 +48,48 @@ pnpm --filter server-mcp build
 pnpm --filter server-mcp start
 ```
 
-The default mode is read-only. Set `CONTEXT_MCP_MODE=read-write` to add `create_context` and `update_context`; an update appends a new revision rather than mutating a record. For Streamable HTTP, set a separate `CONTEXT_MCP_HTTP_TOKEN` and run:
+The default mode is read-only. `CONTEXT_MCP_MODE=read-write` adds `create_context` and `update_context`; an update appends a new revision rather than mutating a record. For Streamable HTTP, set a separate `CONTEXT_MCP_HTTP_TOKEN` and run `pnpm --filter server-mcp start:http` (`http://127.0.0.1:17003/mcp`). See the [MCP guide](apps/server-mcp/README.md).
 
-```sh
-pnpm --filter server-mcp start:http
-```
+## Boundaries to inspect
 
-The local endpoint is `http://127.0.0.1:17003/mcp`. The HTTP bearer token protects MCP; the Context device token independently controls access to records. See the [MCP guide](apps/server-mcp/README.md) for client configuration and transport details.
+| Decision | Practical consequence | Where to look |
+| --- | --- | --- |
+| Memos are stored on the device before anything else. | Saving never waits on, or fails because of, a server. Unsent memos stay in an outbox that is retried on browser start, when the network returns, and on a backed-off timer. | [Storage and migration](apps/client-chrome/src/storage.ts) · [Outbox sync](apps/client-chrome/src/outboxSync.ts) |
+| A page is identified by a normalized URL. | Tracking parameters, fragments, and YouTube timestamp/short-link variants resolve to one page, in the extension, the server, and MCP alike. The server stores the value when a record is written; records older than that field match only by their stored address until backfilled. | [normalizeUrl](apps/server-context/src/normalizeUrl.ts) · [Server contract](apps/server-context/README.md) |
+| Small text records behind scoped device tokens. | An exact retry of the same record ID is idempotent; different content under that ID conflicts. Capture writes append records, while a separate `delete` scope permits removal. | [API implementation](apps/server-context/src/index.ts) · [Record validation](apps/server-context/src/record.ts) · [API tests](apps/server-context/test/index.test.ts) |
+| MCP is an optional reader over the Context API. | No direct D1 access; write mode appends revisions. | [MCP tools](apps/server-mcp/src/tools.ts) · [MCP tests](apps/server-mcp/test/pages.test.ts) |
 
-### Brain: opt-in model analysis
-
-Brain is a separate local Node service. Configure a local OpenAI-compatible model runtime and `BRAIN_MODEL`; actions such as `summarize` return validated structured output. For `daily-summary`, also configure the Context API URL/token and the exact Chrome origin in `BRAIN_ALLOWED_ORIGINS` when using Chrome.
-
-```sh
-cp apps/server-brain/.env.example apps/server-brain/.env
-pnpm --filter server-brain build
-pnpm --filter server-brain start
-```
-
-Brain does not replace D1 or persist a second copy of Context records. Its model request goes to the configured runtime; review that endpoint before sending private captures. The current provider registry supports the `local` provider. See the [Brain guide](apps/server-brain/README.md) and [provider configuration](https://github.com/ThreeLightStudio/context-os/blob/019e405264b241241fe2fc2bfb6766f450ff613c/apps/server-brain/src/config.ts).
-
-### External gateway: a route contract
-
-The optional contract maps `/v1/*` to Context Server and `/mcp` to MCP. `/brain/v1/*` is reserved and initially local-only. The provider-neutral [external entry-point contract](docs/external-entrypoint.md) does not establish that a gateway, Tunnel, or hosted upstream is deployed. Existing clients can continue using their Worker URL directly.
+The Context API accepts bounded text captures and supported metadata. It does not upload attachments, screenshots, HTML, or DOM content. Tokens are stored as hashes in D1; keep raw tokens, actual configuration, and captured data out of Git. See the [server contract](apps/server-context/README.md) for limits and permissions.
 
 ## Repository map
 
-| Path | Responsibility |
-| --- | --- |
-| [`apps/client-chrome`](apps/client-chrome/README.md) | Context Shelf Chrome extension; local project/session/URL memory and capture client |
-| [`apps/client-raycast`](apps/client-raycast/README.md) | Raycast capture and retrieval client |
-| [`apps/server-context`](apps/server-context/README.md) | Worker + D1 Context/Data API, record validation, and device-token scopes |
-| [`apps/server-brain`](apps/server-brain/README.md) | Optional local model orchestration and task lifecycle |
-| [`apps/server-mcp`](apps/server-mcp/README.md) | Optional stdio / Streamable HTTP MCP adapter |
-| [`apps/server-gateway`](apps/server-gateway) | External entry-point contract |
+| Path | Responsibility | State |
+| --- | --- | --- |
+| [`apps/client-chrome`](apps/client-chrome/README.md) | Context Shelf: memos attached to the page in view, local-first with background sync | Active — the center of the project |
+| [`apps/server-context`](apps/server-context/README.md) | Worker + D1 record API, validation, device-token scopes, page lookup by normalized URL | Active — optional sync target |
+| [`apps/server-mcp`](apps/server-mcp/README.md) | stdio / Streamable HTTP MCP adapter for reading memos by page | Active — optional |
+| [`apps/client-raycast`](apps/client-raycast/README.md) | Raycast capture and retrieval client | Frozen — kept as is, not being developed |
+| [`apps/voice-capture`](apps/voice-capture) | macOS voice capture helper | Frozen |
+| [`apps/server-brain`](apps/server-brain/README.md) | Local model orchestration (Daily Summary) | Frozen |
+| [`apps/server-gateway`](apps/server-gateway) | External entry-point contract ([docs](docs/external-entrypoint.md)) | Contract only |
 
-`client-mobile` is reserved for a future client. Shared packages are deferred until a stable cross-client contract needs extraction.
+Frozen components still build and still talk to the same Context API, but new work goes into the browser path. Records they wrote — including older Work-based records with a `context-os:event:v1` header — remain readable. A mobile client is not planned in this repository. The URL normalization module is duplicated across the three active apps and kept identical by `pnpm test:repo`; a shared package is deferred until more than that needs sharing.
 
-## Status, checks, and existing installations
+## Status and checks
 
-This repository publishes source and setup guides; no GitHub Release is available as of October 2, 2026. [CI succeeded](https://github.com/ThreeLightStudio/context-os/actions/runs/32220575284) at source revision [`019e405`](https://github.com/ThreeLightStudio/context-os/commit/019e405264b241241fe2fc2bfb6766f450ff613c). That observation does not prove a particular deployed service, real model result, or device acceptance.
+This repository publishes source and setup guides; no GitHub Release is available. [CI succeeded](https://github.com/ThreeLightStudio/context-os/actions/runs/32220575284) at source revision [`019e405`](https://github.com/ThreeLightStudio/context-os/commit/019e405264b241241fe2fc2bfb6766f450ff613c), before the browser-first restructuring described above. That observation does not prove a particular deployed service or device acceptance.
 
 ```sh
 pnpm verify
 ```
 
-The root command runs repository tests and package lint, type, test, and build tasks. Brain tests use mock model providers. After changing a Raycast UI, verify the rebuilt extension in Raycast; a build alone is insufficient.
+The root command runs repository tests and package lint, type, test, and build tasks.
 
-When replacing an older Chrome build, check its extension ID before switching: storage, shortcuts, and allowed origins belong to that ID. Configure the new origin and connection before disabling the old build. Two installations can create separate record IDs for the same capture; the server only deduplicates exact retries of one ID. Raycast keeps the `context-os` package identity; confirm **Import Extension** updates the intended installation, check **Context Settings**, and test a capture before removing an older installation. See [setup modes](docs/setup-modes.md) and the client guides for the full checks.
+### Moving from an older build
+
+- Builds made before the manifest `key` existed had a different extension ID per install path. Chrome storage belongs to the ID, so the pinned build starts with empty device storage: enter the server address and token once. Memos that were synced to the server appear again.
+- A deployed Context Server must allow the pinned origin `chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb` in `ALLOWED_ORIGINS`, and needs migration `0004` and the current Worker before it accepts memos that carry a playback position. Until then such memos wait in the extension's outbox; nothing is lost.
+- Records stored before `normalizedUrl` existed are found only through their exact stored address. Backfilling them is a deliberate, separate decision; see [setup modes](docs/setup-modes.md).
 
 ## License
 

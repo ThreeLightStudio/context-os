@@ -1,13 +1,13 @@
 # Context Server
 
-The first Context OS server: a Cloudflare Worker and D1 database for immutable, small text captures from Chrome, Desktop, Mobile, and Raycast clients.
+The Context OS server: a Cloudflare Worker and D1 database for immutable, small text captures. It is the optional sync target of the Context Shelf Chrome extension, which saves every memo on the device first, and the source the MCP adapter reads from. Records are attached to the page that was in view and can be looked up by that page's normalized URL.
 
 This package lives at `apps/server-context` in the Context OS monorepo. Run
 commands from this directory or use the equivalent root-level
 `pnpm --filter server-context ...` command.
 
-For the complete Chrome/Raycast local stack and Cloudflare D1 deployment
-walkthrough, see [`docs/setup-modes.md`](../../docs/setup-modes.md).
+For the local Worker/D1 setup, the Cloudflare D1 deployment walkthrough, and
+the steps for upgrading an existing deployment, see [`docs/setup-modes.md`](../../docs/setup-modes.md).
 
 ## Read this first
 
