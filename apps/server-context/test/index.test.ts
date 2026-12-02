@@ -27,14 +27,18 @@ class FakeStatement {
   }
 
   async all<T>(): Promise<{ results: T[] }> {
-    const hasUrlFilter = this.sql.includes("json_extract(data, '$.context.browser.url') = ?");
+    const hasUrlFilter = this.sql.includes("json_extract(data, '$.context.browser.normalizedUrl') = ?");
     const hasCursor = this.sql.includes("recorded_at < ? OR (recorded_at = ? AND id < ?)");
-    const urlFilter = hasUrlFilter ? this.args[0] as string : undefined;
-    const cursorIndex = hasUrlFilter ? 1 : 0;
+    const urlFilter = hasUrlFilter ? this.args.slice(0, 3) as [string, string, string] : undefined;
+    const cursorIndex = hasUrlFilter ? 3 : 0;
     const cursor = hasCursor ? [this.args[cursorIndex] as string, this.args[cursorIndex + 2] as string] as const : undefined;
     const limit = this.args.at(-1) as number;
     const records = [...this.db.records.values()]
-      .filter((record) => !urlFilter || JSON.parse(record.data).context?.browser?.url === urlFilter)
+      .filter((record) => {
+        if (!urlFilter) return true;
+        const browser = JSON.parse(record.data).context?.browser;
+        return browser?.normalizedUrl === urlFilter[0] || browser?.url === urlFilter[1] || browser?.url === urlFilter[2];
+      })
       .filter((record) => !cursor || record.recorded_at < cursor[0] || (record.recorded_at === cursor[0] && record.id < cursor[1]))
       .sort((left, right) => right.recorded_at.localeCompare(left.recorded_at) || right.id.localeCompare(left.id))
       .slice(0, limit);
@@ -242,6 +246,76 @@ describe("record API security", () => {
     expect(empty.status).toBe(400);
     const oversized = await worker.fetch(request(`/v1/records?url=${"a".repeat(8 * 1024 + 1)}`, { headers: { authorization: `Bearer ${token}` } }), env(db));
     expect(oversized.status).toBe(400);
+  });
+
+  it("finds a page's memos through any address of that page, including records stored before normalizedUrl existed", async () => {
+    const db = new FakeDb();
+    const token = await setupToken(db, { read: true, write: true });
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const post = (id: string, recordedAt: string, url: string) => worker.fetch(request("/v1/records", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id, recordedAt, data: { kind: "capture", content: id, source: { client: "chrome" }, context: { browser: { url, mediaTimeSeconds: 754 } } } }),
+    }), env(db));
+
+    const created = await post("01983f0d-7b32-7b4d-8d5b-8ff24c3b2001", "2026-12-01T03:00:00.000Z", "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=754s");
+    expect(created.status).toBe(201);
+    const createdBody = await created.json() as { record: { data: { context: { browser: Record<string, unknown> } } } };
+    expect(createdBody.record.data.context.browser).toEqual({
+      url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=754s",
+      normalizedUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      mediaTimeSeconds: 754,
+    });
+    await post("01983f0d-7b32-7b4d-8d5b-8ff24c3b2002", "2026-12-01T02:00:00.000Z", "https://youtu.be/dQw4w9WgXcQ?si=share");
+    await post("01983f0d-7b32-7b4d-8d5b-8ff24c3b2003", "2026-12-01T01:30:00.000Z", "https://www.youtube.com/watch?v=aaaaaaaaaaa");
+    // Stored by an older Worker: no normalizedUrl field.
+    const legacy = (id: string, recordedAt: string, url: string) => db.records.set(id, {
+      id, recorded_at: recordedAt, received_at: recordedAt, schema_version: 1,
+      data: JSON.stringify({ kind: "capture", content: id, source: { client: "chrome" }, context: { browser: { url } } }),
+    });
+    legacy("legacy-canonical", "2026-08-01T00:00:00.000Z", "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+    legacy("legacy-same-raw", "2026-07-01T00:00:00.000Z", "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30s");
+    legacy("legacy-other-raw", "2026-06-01T00:00:00.000Z", "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=99s");
+
+    const lookup = async (url: string) => {
+      const response = await worker.fetch(request(`/v1/records?url=${encodeURIComponent(url)}`, { headers }), env(db));
+      return ((await response.json()) as { records: Array<{ id: string }> }).records.map((record) => record.id);
+    };
+
+    expect(await lookup("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30s")).toEqual([
+      "01983f0d-7b32-7b4d-8d5b-8ff24c3b2001",
+      "01983f0d-7b32-7b4d-8d5b-8ff24c3b2002",
+      "legacy-canonical",
+      "legacy-same-raw",
+    ]);
+    // A legacy record whose raw URL differs from both the request and the
+    // normalized form needs a backfill before it can be matched.
+    expect(await lookup("https://m.youtube.com/watch?v=dQw4w9WgXcQ")).toEqual([
+      "01983f0d-7b32-7b4d-8d5b-8ff24c3b2001",
+      "01983f0d-7b32-7b4d-8d5b-8ff24c3b2002",
+      "legacy-canonical",
+    ]);
+  });
+
+  it("treats a retry of a record stored before normalizedUrl existed as the same record", async () => {
+    const db = new FakeDb();
+    const token = await setupToken(db, { write: true });
+    const body = {
+      id: "01983f0d-7b32-7b4d-8d5b-8ff24c3b3001",
+      recordedAt: "2026-08-01T00:00:00.000Z",
+      data: { kind: "capture", content: "예전 메모", source: { client: "chrome" }, context: { browser: { url: "https://example.com/a?utm_source=x", title: "A" } } },
+    };
+    db.records.set(body.id, { id: body.id, recorded_at: body.recordedAt, received_at: body.recordedAt, schema_version: 1, data: JSON.stringify(body.data) });
+    const send = (content: string) => worker.fetch(request("/v1/records", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ ...body, data: { ...body.data, content } }),
+    }), env(db));
+
+    const retry = await send("예전 메모");
+    expect(retry.status).toBe(200);
+    expect(((await retry.json()) as { idempotent: boolean }).idempotent).toBe(true);
+    expect((await send("다른 내용")).status).toBe(409);
   });
 
   it("returns 429 when the Cloudflare rate limit binding rejects a request", async () => {

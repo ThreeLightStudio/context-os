@@ -1,5 +1,6 @@
 import { authenticate, hasScope, type AuthenticatedToken, type TokenScope } from "./auth";
-import { MAX_JSON_BYTES, ValidationError, parseCreateRecord } from "./record";
+import { normalizeUrl } from "./normalizeUrl";
+import { MAX_JSON_BYTES, ValidationError, parseCreateRecord, type CaptureData } from "./record";
 
 export interface Env {
   DB: D1Database;
@@ -76,6 +77,27 @@ function decodeCursor(value: string | null): [string, string] | undefined {
   catch { return undefined; }
 }
 
+/**
+ * `normalizedUrl` is derived by the server, so a record stored before the field
+ * existed must still be recognized as the same record when a client retries it.
+ */
+function identityJson(data: CaptureData): string {
+  const browser = data.context?.browser;
+  if (browser?.normalizedUrl === undefined) return JSON.stringify(data);
+  const { normalizedUrl: _derived, ...rest } = browser;
+  return JSON.stringify({ ...data, context: { ...data.context, browser: rest } });
+}
+
+function sameRecordData(stored: string, incoming: CaptureData): boolean {
+  try {
+    return identityJson(JSON.parse(stored) as CaptureData) === identityJson(incoming);
+  } catch {
+    return false;
+  }
+}
+
+const BROWSER_URL_MATCH = "(json_extract(data, '$.context.browser.normalizedUrl') = ? OR json_extract(data, '$.context.browser.url') = ? OR json_extract(data, '$.context.browser.url') = ?)";
+
 function rateLimitBinding(method: string, env: Env): RateLimit | undefined {
   if (method === "POST") return env.RATE_LIMIT_POST;
   if (method === "GET") return env.RATE_LIMIT_GET;
@@ -107,7 +129,7 @@ async function createRecord(request: Request, env: Env): Promise<Response> {
   if ((insert.meta.changes ?? 0) === 1) return json({ record: { id: record.id, recordedAt: record.recordedAt, receivedAt, schemaVersion: record.schemaVersion, data: record.data }, idempotent: false }, request, env, { status: 201 });
   const existing = await env.DB.prepare("SELECT id, recorded_at, received_at, schema_version, data FROM records WHERE id = ?").bind(record.id).first<StoredRecord>();
   if (!existing) return error(500, "record insert could not be confirmed", request, env);
-  if (existing.recorded_at !== record.recordedAt || existing.schema_version !== record.schemaVersion || existing.data !== data) return error(409, "id is already used by a different record", request, env);
+  if (existing.recorded_at !== record.recordedAt || existing.schema_version !== record.schemaVersion || !sameRecordData(existing.data, record.data)) return error(409, "id is already used by a different record", request, env);
   return json({ record: toApiRecord(existing), idempotent: true }, request, env, { status: 200 });
 }
 
@@ -120,10 +142,14 @@ async function listRecords(url: URL, env: Env, request: Request): Promise<Respon
   }
   const cursor = decodeCursor(url.searchParams.get("cursor"));
   if (url.searchParams.has("cursor") && !cursor) return error(400, "cursor is invalid", request, env);
+  // Match the normalized page identity, and also the raw URL so records stored
+  // before normalizedUrl existed are still found (exactly as sent, or when
+  // their stored URL already equals the normalized form).
+  const normalizedBrowserUrl = browserUrl ? normalizeUrl(browserUrl) : undefined;
   const query = browserUrl
     ? cursor
-      ? env.DB.prepare("SELECT id, recorded_at, received_at, schema_version, data FROM records WHERE json_extract(data, '$.context.browser.url') = ? AND (recorded_at < ? OR (recorded_at = ? AND id < ?)) ORDER BY recorded_at DESC, id DESC LIMIT ?").bind(browserUrl, cursor[0], cursor[0], cursor[1], requestedLimit + 1)
-      : env.DB.prepare("SELECT id, recorded_at, received_at, schema_version, data FROM records WHERE json_extract(data, '$.context.browser.url') = ? ORDER BY recorded_at DESC, id DESC LIMIT ?").bind(browserUrl, requestedLimit + 1)
+      ? env.DB.prepare(`SELECT id, recorded_at, received_at, schema_version, data FROM records WHERE ${BROWSER_URL_MATCH} AND (recorded_at < ? OR (recorded_at = ? AND id < ?)) ORDER BY recorded_at DESC, id DESC LIMIT ?`).bind(normalizedBrowserUrl, browserUrl, normalizedBrowserUrl, cursor[0], cursor[0], cursor[1], requestedLimit + 1)
+      : env.DB.prepare(`SELECT id, recorded_at, received_at, schema_version, data FROM records WHERE ${BROWSER_URL_MATCH} ORDER BY recorded_at DESC, id DESC LIMIT ?`).bind(normalizedBrowserUrl, browserUrl, normalizedBrowserUrl, requestedLimit + 1)
     : cursor
       ? env.DB.prepare("SELECT id, recorded_at, received_at, schema_version, data FROM records WHERE recorded_at < ? OR (recorded_at = ? AND id < ?) ORDER BY recorded_at DESC, id DESC LIMIT ?").bind(cursor[0], cursor[0], cursor[1], requestedLimit + 1)
       : env.DB.prepare("SELECT id, recorded_at, received_at, schema_version, data FROM records ORDER BY recorded_at DESC, id DESC LIMIT ?").bind(requestedLimit + 1);

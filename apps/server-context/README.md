@@ -18,6 +18,7 @@ For a returning agent, inspect these files first:
 - `src/index.ts`: routes, authentication, CORS, security headers, and rate-limit bindings
 - `src/auth.ts`: token format, hashing, and scope checks
 - `src/record.ts`: capture validation and size limits
+- `src/normalizeUrl.ts`: the page identity used to attach memos to what was being viewed
 - `migrations/`: D1 schema changes, applied in filename order
 - `scripts/manage-tokens.mjs`: local-only token creation, listing, and revocation
 
@@ -62,7 +63,18 @@ curl -X POST http://localhost:17001/v1/records \
 
 The client creates the UUID. Repeating the exact same request returns `200` with `idempotent: true`; reusing the ID with different content returns `409`.
 
-`GET /v1/records?limit=50&cursor=<cursor>` lists newest records first by the actual instant represented by `recordedAt`. `limit` is 1–100; the opaque cursor is returned as `nextCursor`. `GET /v1/records/:id` returns `{ "record": ... }` for one record and requires `read` scope. Add an encoded `url` query parameter to return only captures whose `context.browser.url` is exactly that URL; it is intended for the Chrome linked-thought lookup and does not match by domain or origin.
+`GET /v1/records?limit=50&cursor=<cursor>` lists newest records first by the actual instant represented by `recordedAt`. `limit` is 1–100; the opaque cursor is returned as `nextCursor`. `GET /v1/records/:id` returns `{ "record": ... }` for one record and requires `read` scope. Add an encoded `url` query parameter to return only the captures attached to that page. The Worker normalizes the parameter (see below) and returns records whose `context.browser.normalizedUrl` equals it, so `…/watch?v=ID&t=30s`, `youtu.be/ID`, and the same article with `utm_*` parameters all return the same memos. Records stored before `normalizedUrl` existed are still returned when their raw `context.browser.url` equals the requested URL or its normalized form; other address variants of such records need a backfill. The filter never matches by domain or origin.
+
+#### URL normalization
+
+`src/normalizeUrl.ts` defines the page identity (the Chrome extension carries a byte-identical copy, enforced by `pnpm test:repo`):
+
+- any address of one YouTube video (`watch`, `youtu.be`, `shorts`, `embed`, `live`; `t`, `si`, `list`, `feature` …) → `https://www.youtube.com/watch?v=<id>`
+- tracking parameters (`utm_*`, `fbclid`, `gclid`, `msclkid`, `igshid`, …) are removed and the remaining parameters sorted
+- the fragment is removed, except hash routes (`#/…`, `#!…`)
+- a leading `www.`, a trailing slash, and credentials are removed
+
+The value is computed once, when the record is stored. Changing a rule does not rewrite existing records.
 
 `DELETE /v1/records/:id` permanently removes one record and returns `204`; it returns `404` if the record does not exist. It requires a token with the `delete` scope.
 
@@ -91,7 +103,7 @@ pnpm token:revoke -- --remote --id <token-id>
 
 The create command prints the raw token once. Store it in the client or a password manager; it cannot be recovered from D1 after the command exits. Token lifetime is manual: revoke and replace a token when a device is lost or replaced.
 
-Allowed browser metadata is `context.browser.url`, `title`, and `selectedText`; desktop metadata is `activeApplication` and `windowTitle`; mobile metadata is `sharedUrl`, `sharedTitle`, and `captureSurface`.
+Allowed browser metadata is `context.browser.url`, `title`, `selectedText` (the text selected on the page, up to 64KB), and `mediaTimeSeconds` (playback position of the page's video, a number of seconds from 0 to 1,000,000). The Worker adds `context.browser.normalizedUrl` itself whenever `url` is present; a client may send the field but its value is ignored and replaced. Desktop metadata is `activeApplication` and `windowTitle`; mobile metadata is `sharedUrl`, `sharedTitle`, and `captureSurface`.
 
 MCP-created records may also include `contextId`, `revision`, and `previousRecordId`; these fields describe append-only revisions and do not permit in-place mutation. The repository does not implement file or screenshot upload. Attachments, HTML, DOM/page content, and arbitrary metadata are rejected by the record validator.
 
@@ -108,7 +120,7 @@ The production resources are named `server-context` (Worker) and `db-context`
 6. Apply production migrations: `pnpm db:migrate:remote`.
 7. Create at least one remote token with `pnpm token:create -- --remote ...`.
 8. Deploy: `pnpm run deploy`.
-9. Only then publish or reload the Chrome extension version that uses URL-filtered linked-thought requests.
+9. Only then publish or reload the Chrome extension version that depends on the deployed API. An extension that sends `mediaTimeSeconds` to a Worker without migration `0004` and this validator gets `400` for those memos; they stay in its outbox and are sent automatically after the Worker is deployed.
 
 Do not run steps 6–8 against an unknown account or database. Before the first remote deployment, verify the account with `pnpm exec wrangler whoami`, review the `database_id`, and confirm that the migration target is `db-context`. A placeholder `database_id`, an empty production `ALLOWED_ORIGINS`, or an unconfirmed Rate Limit namespace is a stop condition.
 

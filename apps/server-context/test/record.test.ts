@@ -10,7 +10,21 @@ const valid = {
 describe("parseCreateRecord", () => {
   it("keeps a small capture and removes empty optional fields", () => {
     const result = parseCreateRecord({ ...valid, data: { ...valid.data, source: { ...valid.data.source, clientVersion: "" }, context: { browser: { url: "https://example.com", title: "" } } } });
-    expect(result.data).toEqual({ kind: "capture", content: valid.data.content, source: valid.data.source, context: { browser: { url: "https://example.com" } } });
+    expect(result.data).toEqual({ kind: "capture", content: valid.data.content, source: valid.data.source, context: { browser: { url: "https://example.com", normalizedUrl: "https://example.com/" } } });
+  });
+  it("derives normalizedUrl itself and accepts a playback position", () => {
+    const browser = (extra: Record<string, unknown>) => parseCreateRecord({ ...valid, data: { ...valid.data, context: { browser: extra } } }).data.context?.browser;
+    expect(browser({ url: "https://youtu.be/dQw4w9WgXcQ?t=30", normalizedUrl: "https://attacker.example/", selectedText: "인용", mediaTimeSeconds: 30.25 })).toEqual({
+      url: "https://youtu.be/dQw4w9WgXcQ?t=30",
+      normalizedUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      selectedText: "인용",
+      mediaTimeSeconds: 30.25,
+    });
+    expect(browser({ url: "https://example.com/a", mediaTimeSeconds: 0 })?.mediaTimeSeconds).toBe(0);
+    expect(browser({ normalizedUrl: "https://example.com/" })).toBeUndefined();
+    for (const mediaTimeSeconds of [-1, Number.NaN, "30", 1_000_001]) {
+      expect(() => browser({ url: "https://example.com/a", mediaTimeSeconds })).toThrow("mediaTimeSeconds");
+    }
   });
   it("rejects large content and forbidden attachment-like fields", () => {
     expect(() => parseCreateRecord({ ...valid, data: { ...valid.data, content: "a".repeat(MAX_CAPTURE_BYTES + 1) } })).toThrow(ValidationError);
