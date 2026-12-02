@@ -3,3 +3,10 @@
 # apps/client-chrome/public/manifest.json, so this origin is the same for every
 # unpacked install of this repository's build.
 ALLOWED_ORIGINS=chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb
+
+# Sign in to connect (Cloudflare Access) stays disabled while these are unset.
+# Access cannot run in front of `wrangler dev`; connect locally with the
+# connection string that `pnpm token:create` prints.
+# ACCESS_TEAM_DOMAIN=https://<team-name>.cloudflareaccess.com
+# ACCESS_AUD=<Application Audience (AUD) Tag>
+# ACCESS_ALLOWED_EMAILS=<you@example.com>

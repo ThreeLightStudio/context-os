@@ -4,7 +4,15 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-07-24",
   "vars": {
-    "ALLOWED_ORIGINS": "chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb"
+    "ALLOWED_ORIGINS": "chrome-extension://khnemlddgmpikkldkjnicigkfgpfmakb",
+    // Sign in to connect (Cloudflare Access). Leave both empty to keep it
+    // disabled; see the README. Example values:
+    //   "ACCESS_TEAM_DOMAIN": "https://<team-name>.cloudflareaccess.com"
+    //   "ACCESS_AUD": "<Application Audience (AUD) Tag>"
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": "",
+    // Optional extra check on top of the Access policy, comma-separated.
+    "ACCESS_ALLOWED_EMAILS": ""
   },
   "d1_databases": [
     {
