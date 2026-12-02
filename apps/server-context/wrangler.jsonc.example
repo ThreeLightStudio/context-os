@@ -14,6 +14,10 @@
     // Optional extra check on top of the Access policy, comma-separated.
     "ACCESS_ALLOWED_EMAILS": ""
   },
+  // Custom domain (needed for sign in to connect). A deploy with "routes"
+  // turns the workers.dev address off unless "workers_dev" is true.
+  //   "workers_dev": true,
+  //   "routes": [{ "pattern": "<your-domain>", "custom_domain": true }],
   "d1_databases": [
     {
       "binding": "DB",

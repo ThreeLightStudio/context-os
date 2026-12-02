@@ -137,6 +137,13 @@ pnpm token:list -- --remote
 
 Workers & Pages → 해당 Worker → Settings → Domains & Routes에서 내 도메인(예: `context.<내 도메인>`)을 연결합니다.
 
+대시보드 대신 `wrangler.jsonc`에 적어 두면 배포할 때마다 유지됩니다. `routes`를 넣으면 배포 시 `workers.dev` 주소가 기본으로 꺼지므로, 기존 `workers.dev` 주소를 쓰는 클라이언트(MCP, 예전 확장)가 있으면 `workers_dev`를 함께 켭니다.
+
+```jsonc
+"workers_dev": true,
+"routes": [{ "pattern": "context.<내 도메인>", "custom_domain": true }],
+```
+
 Cloudflare 문서는 `workers.dev` 주소의 Access를 "그 Worker의 URL 전체를 보호"하는 것으로만 설명하고, `workers.dev`에서 경로 하나만 보호하는 애플리케이션은 문서화하지 않았습니다. 전체를 보호하면 `/v1/*`까지 로그인 뒤로 들어가 동기화가 깨지므로, 이 기능은 사용자 도메인에서 설정하세요. Worker 설정의 `workers.dev` Access 옵션은 켜지 않습니다.
 
 #### 2) Access 애플리케이션 만들기
@@ -149,7 +156,7 @@ Cloudflare 문서는 `workers.dev` 주소의 Access를 "그 Worker의 URL 전체
 
 #### 3) Worker 변수와 배포
 
-실제 `wrangler.jsonc`(git 무시) 또는 대시보드의 Worker 변수에 넣습니다. 실제 값은 저장소에 커밋하지 않습니다.
+실제 `wrangler.jsonc`(git 무시)의 `vars`에 넣습니다. 실제 값은 저장소에 커밋하지 않습니다. 대시보드에서만 넣은 변수는 다음 `wrangler deploy` 때 설정 파일의 값으로 덮어써지므로, 파일에 적어 두는 쪽이 안전합니다.
 
 | 변수 | 값 |
 | --- | --- |
@@ -190,7 +197,7 @@ curl -i https://<내 도메인>/connect         # Access가 응답 (로그인으
 | 서버가 Access 로그인을 확인하지 못했습니다 | `/connect`가 Access로 보호되지 않음, 또는 팀 도메인·AUD 불일치 |
 | 로그인한 이메일이 허용 목록에 없습니다 | `ACCESS_ALLOWED_EMAILS`에 없음 |
 
-Cloudflare 문서에서 확인하지 못해 첫 사용 때 직접 확인해야 하는 점: 로그인 후 Access가 원래 주소의 쿼리 문자열을 유지한 채 `/connect`로 돌려보내는지. 유지되지 않으면 로그인 창에 `redirect_uri is not an allowed extension callback address`(400)가 보이고 토큰은 발급되지 않습니다. 서버 쪽 동작과 보안 결정은 [`apps/server-context/README.md`](../apps/server-context/README.md#sign-in-to-connect-cloudflare-access)에 있습니다.
+실제 배포에서 확인한 점(2026년 12월, 사용자 도메인 + 일회용 PIN 로그인): Access는 로그인 후 원래 주소의 쿼리 문자열을 유지한 채 `/connect`로 돌려보내고, 로그인 연결이 끝까지 동작합니다. 로그인은 Access가 보호하는 사용자 도메인 주소로 해야 합니다. 같은 Worker의 `workers.dev` 주소를 넣으면 `/connect`가 Access를 거치지 않아 거절됩니다. 서버 쪽 동작과 보안 결정은 [`apps/server-context/README.md`](../apps/server-context/README.md#sign-in-to-connect-cloudflare-access)에 있습니다.
 
 ### 이미 배포해 둔 서버를 올릴 때
 
