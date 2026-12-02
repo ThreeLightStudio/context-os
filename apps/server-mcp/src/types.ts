@@ -44,6 +44,20 @@ export type Work = {
 
 export type WorkAssociation = "explicit" | "timeline-derived";
 
+/** The page a memo was attached to, taken from `context.browser`. */
+export type PageView = {
+  url?: string;
+  /** One identity for every address of the same page (present whenever `url` is). */
+  normalizedUrl?: string;
+  title?: string;
+  /** Text that was selected on the page when the memo was written. */
+  selectedText?: string;
+  /** Playback position of the page's video when the memo was written. */
+  mediaTimeSeconds?: number;
+  /** `mediaTimeSeconds` as m:ss or h:mm:ss. */
+  mediaTime?: string;
+};
+
 export type NormalizedContextRecord = {
   id: string;
   contextId: string;
@@ -53,6 +67,7 @@ export type NormalizedContextRecord = {
   receivedAt: string;
   type: string;
   content: string;
+  page?: PageView;
   work?: Work & { association: WorkAssociation };
   source: ContextSource;
   context?: Record<string, unknown>;

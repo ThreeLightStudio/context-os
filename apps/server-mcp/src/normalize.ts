@@ -1,4 +1,5 @@
 import { eventForRecord, timelineWorkAt, type ParsedContextEvent, type WorkState } from "./events.js";
+import { pageViewOf } from "./pages.js";
 import type { ContextRecord, NormalizedContextRecord, Work } from "./types.js";
 
 function workView(work: Work, association: "explicit" | "timeline-derived") {
@@ -18,6 +19,7 @@ export function normalizeRecord(record: ContextRecord, state: WorkState): Normal
   const content = event?.body ?? record.data.content;
   const directWork = explicitWork(event, state);
   const derivedWork = event ? undefined : timelineWorkAt(state, record.recordedAt);
+  const page = pageViewOf(record.data.context);
   const work = directWork
     ? workView(directWork, "explicit")
     : derivedWork
@@ -33,6 +35,7 @@ export function normalizeRecord(record: ContextRecord, state: WorkState): Normal
     receivedAt: record.receivedAt,
     type,
     content,
+    ...(page ? { page } : {}),
     ...(work ? { work } : {}),
     source: record.data.source,
     ...(record.data.context ? { context: record.data.context } : {}),

@@ -78,12 +78,13 @@ function serverUrlObject(serverUrl: string): URL {
   return url;
 }
 
-function recordsUrl(serverUrl: string, options: { limit: number; cursor?: string }): string {
+function recordsUrl(serverUrl: string, options: { limit: number; cursor?: string; url?: string }): string {
   const url = serverUrlObject(serverUrl);
   url.pathname = `${url.pathname.replace(/\/+$/, "")}/v1/records`;
   url.search = "";
   url.hash = "";
   url.searchParams.set("limit", String(options.limit));
+  if (options.url) url.searchParams.set("url", options.url);
   if (options.cursor) url.searchParams.set("cursor", options.cursor);
   return url.toString();
 }
@@ -119,8 +120,21 @@ export class ContextApiClient {
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
-  async listRecords(options: { limit?: number; cursor?: string } = {}): Promise<ContextRecordsPage> {
-    return this.request("GET", recordsUrl(this.serverUrl, { limit: options.limit ?? 100, cursor: options.cursor }), undefined, isRecordsPage);
+  /** `url` asks server-context for the memos attached to that page (matched by normalized URL). */
+  async listRecords(options: { limit?: number; cursor?: string; url?: string } = {}): Promise<ContextRecordsPage> {
+    return this.request("GET", recordsUrl(this.serverUrl, { limit: options.limit ?? 100, cursor: options.cursor, url: options.url }), undefined, isRecordsPage);
+  }
+
+  /** Every memo attached to one page, without walking the whole history. */
+  async listRecordsForUrl(pageUrl: string): Promise<ContextRecord[]> {
+    const records: ContextRecord[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.listRecords({ limit: 100, cursor, url: pageUrl });
+      records.push(...page.records);
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    return records;
   }
 
   async getRecord(id: string): Promise<ContextRecord> {

@@ -1,8 +1,9 @@
 // URL identity for "the thing I was looking at".
 //
-// This file exists twice and must stay byte-identical:
+// This file exists three times and must stay byte-identical:
 //   apps/client-chrome/src/normalizeUrl.ts
 //   apps/server-context/src/normalizeUrl.ts
+//   apps/server-mcp/src/normalizeUrl.ts
 // `pnpm test:repo` fails when the copies differ. The server stores the result
 // in `context.browser.normalizedUrl`, so changing a rule means older records
 // keep the value computed by the old rule until they are backfilled.
