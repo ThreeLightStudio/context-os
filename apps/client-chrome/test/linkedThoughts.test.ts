@@ -18,10 +18,10 @@ async function flushPromises() {
 afterEach(() => vi.useRealTimers())
 
 describe('LinkedThoughtsLoader', () => {
-  it('keeps exact URL matching when an older Worker returns unfiltered records', () => {
-    const currentUrl = 'https://example.test/current'
+  it('keeps only the current page when an older Worker returns unfiltered records', () => {
+    const currentUrl = 'https://example.test/current?utm_source=newsletter#section'
     const captures = [
-      { ...capture('matching'), data: { ...capture('matching').data, context: { browser: { url: currentUrl } } } },
+      { ...capture('matching'), data: { ...capture('matching').data, context: { browser: { url: 'https://example.test/current' } } } },
       { ...capture('other'), data: { ...capture('other').data, context: { browser: { url: 'https://example.test/other' } } } }
     ]
 

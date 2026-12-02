@@ -1,4 +1,4 @@
-import type { ContextCapture, SavedTab, UrlMemory } from './types'
+import type { BrowserContext, ContextCapture, SavedTab, UrlMemory } from './types'
 
 export const MAX_CAPTURE_BYTES = 32 * 1024
 export const MAX_JSON_BYTES = 128 * 1024
@@ -33,7 +33,16 @@ export function createUrlMemoryCapture(memory: UrlMemory, tab: Pick<SavedTab, 'u
 
   const url = optional(tab.url)
   const title = optional(tab.title)
-  const browser = { ...(url ? { url } : {}), ...(title ? { title } : {}) }
+  const selectedText = optional(memory.selectedText)
+  const mediaTimeSeconds = typeof memory.mediaTimeSeconds === 'number' && Number.isFinite(memory.mediaTimeSeconds) && memory.mediaTimeSeconds >= 0
+    ? memory.mediaTimeSeconds
+    : undefined
+  const browser: BrowserContext = {
+    ...(url ? { url } : {}),
+    ...(title ? { title } : {}),
+    ...(selectedText ? { selectedText } : {}),
+    ...(mediaTimeSeconds !== undefined ? { mediaTimeSeconds } : {})
+  }
   const capture: ContextCapture = {
     id: crypto.randomUUID(),
     recordedAt: memory.createdAt,
@@ -137,7 +146,8 @@ export type RemoteCapture = {
     kind: 'capture'
     content: string
     source: { client: string }
-    context?: { browser?: { url?: string; title?: string } }
+    /** `normalizedUrl` is derived by the Context Server; older records do not have it. */
+    context?: { browser?: BrowserContext & { normalizedUrl?: string } }
   }
 }
 

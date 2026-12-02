@@ -12,6 +12,8 @@ export type LicensePlan = 'free' | 'pro' | 'beta'
 
 export type SavedTab = {
   id: string
+  /** Chrome's tab id, when the tab came from the browser. */
+  tabId?: number
   title: string
   url: string
   domain: string
@@ -45,6 +47,19 @@ export type UrlMemory = {
   note: string
   surface: SurfaceKind
   createdAt: string
+  /** Id of the capture record created for this memo (the server record id once synced). */
+  captureId?: string
+  title?: string
+  selectedText?: string
+  mediaTimeSeconds?: number
+}
+
+export type BrowserContext = {
+  url?: string
+  title?: string
+  selectedText?: string
+  /** Playback position, in seconds, of the page's video when the memo was written. */
+  mediaTimeSeconds?: number
 }
 
 export type ContextCapture = {
@@ -54,7 +69,7 @@ export type ContextCapture = {
     kind: 'capture'
     content: string
     source: { client: 'chrome' }
-    context?: { browser?: { url?: string; title?: string } }
+    context?: { browser?: BrowserContext }
   }
 }
 

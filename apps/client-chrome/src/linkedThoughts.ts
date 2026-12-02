@@ -1,4 +1,5 @@
 import type { RemoteCapture } from './contextCapture'
+import { pageNotesForUrl } from './pageNotes'
 
 export const LINKED_THOUGHTS_DEBOUNCE_MS = 350
 export const LINKED_THOUGHTS_CACHE_TTL_MS = 30_000
@@ -10,9 +11,13 @@ export type LinkedThoughtsLoadResult =
 
 export type LinkedThoughtsFetcher = (url: string, signal: AbortSignal) => Promise<LinkedThoughtsLoadResult>
 
-/** Keeps URL matching correct while an older Worker ignores the optional url parameter. */
+/**
+ * Keeps only the memos of the page being viewed. The Context Server already
+ * filters by normalized URL; this also covers an older Worker that ignores the
+ * `url` parameter or only matches the exact string.
+ */
 export function filterLinkedThoughtsForUrl(captures: RemoteCapture[], url: string) {
-  return captures.filter((capture) => capture.data.context?.browser?.url === url)
+  return pageNotesForUrl(captures, url)
 }
 
 type CacheEntry = {
