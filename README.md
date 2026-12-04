@@ -1,7 +1,7 @@
 # Context OS
 
 > [!NOTE]
-> **This repository is archived.** Its Chrome extension continues as **[Webside](https://github.com/ThreeLightStudio/webside)**, a notes extension that keeps everything in the browser, with no server and no account. That repository is being prepared and will open when it is ready.
+> **This repository is archived.** Its Chrome extension continues as **[Webside](https://github.com/ThreeLightStudio/webside)**, a notes extension that keeps everything in the browser, with no server and no account.
 >
 > What stays here is the record of the earlier design: the extension with optional sync, the Context Server, the MCP adapter, the Raycast client, and the history of how they got there. Nothing here is maintained.
 
