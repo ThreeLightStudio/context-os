@@ -337,3 +337,50 @@ describe("token hashing", () => {
     expect(await hashToken(generated.token)).toBe(generated.tokenHash);
   });
 });
+describe("record creation idempotency edge cases", () => {
+  it("returns 409 when same id and data but different recordedAt", async () => {
+    const db = new FakeDb();
+    const token = await setupToken(db, { write: true });
+
+    const payload1 = {
+      ...payload,
+      recordedAt: "2026-07-25T09:00:00.000+09:00", // original
+    };
+    const payload2 = {
+      ...payload,
+      recordedAt: "2026-07-25T10:00:00.000+09:00", // different hour
+      data: payload.data, // same data
+    };
+
+    // First insert
+    const firstResponse = await worker.fetch(
+      request("/v1/records", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(payload1),
+      }),
+      env(db)
+    );
+    expect(firstResponse.status).toBe(201);
+    const firstBody = await firstResponse.json() as { idempotent: boolean };
+    expect(firstBody.idempotent).toBe(false);
+
+    // Second insert with same id and data but different recordedAt
+    const secondResponse = await worker.fetch(
+      request("/v1/records", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(payload2),
+      }),
+      env(db)
+    );
+    expect(secondResponse.status).toBe(409);
+    const secondBody = await secondResponse.json();
+    expect(secondBody).toHaveProperty("error");
+    // Ensure database still has only the first record
+    expect(db.records.size).toBe(1);
+    const stored = db.records.get(payload.id);
+    expect(stored).toBeDefined();
+    expect(stored?.recorded_at).toBe("2026-07-25T00:00:00.000Z"); // normalized UTC of payload1.recordedAt
+  });
+});
