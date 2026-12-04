@@ -1,7 +1,7 @@
 # Context OS
 
 > [!NOTE]
-> **이 저장소는 보관 상태입니다.** Chrome 확장은 **[Webside](https://github.com/ThreeLightStudio/webside)** 로 이어집니다. 서버와 계정 없이 모든 메모를 브라우저에만 두는 메모 확장입니다. 그 저장소는 준비 중이며, 준비되면 공개됩니다.
+> **이 저장소는 보관 상태입니다.** Chrome 확장은 **[Webside](https://github.com/ThreeLightStudio/webside)** 로 이어집니다. 서버와 계정 없이 모든 메모를 브라우저에만 두는 메모 확장입니다.
 >
 > 여기에는 이전 설계의 기록이 남습니다. 선택 동기화가 있던 확장, Context Server, MCP 어댑터, Raycast 클라이언트, 그리고 거기에 이르기까지의 이력입니다. 이 저장소의 코드는 더 관리하지 않습니다.
 
